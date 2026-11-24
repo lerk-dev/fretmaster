@@ -2295,7 +2295,7 @@ export default function FretMasterPage() {
                 基准 864 / lg 1024 / xl 1152 / 2xl 1312 / ≥1920 1408。
               小屏（< lg）仍是「撑满可用宽度」，行为不变。
             */}
-            <div className="max-w-4xl lg:max-w-[60rem] xl:max-w-[66rem] 2xl:max-w-[72rem] mx-auto space-y-3 sm:space-y-4">
+            <div className="app-content-column max-w-4xl lg:max-w-[60rem] xl:max-w-[66rem] 2xl:max-w-[72rem] mx-auto space-y-3 sm:space-y-4">
               {/* Control Panel - 统计/乐理页面不显示（依赖场景，无练习需控制） */}
               {activeTab !== "stats" && activeTab !== "theory" && (
               <Card

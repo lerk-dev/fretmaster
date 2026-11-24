@@ -2524,6 +2524,18 @@ html.ecom-dark {
   }
 }
 
+/* ---- 6b. 内容列铺满主区 ----
+   参考页 `.main` 只有固定 padding、没有 max-width。而主区内容列为了大屏
+   可控性带 `lg/xl/2xl:max-w-[60/66/72rem]`，在 1440 宽下只有 1056px
+   （主区可用 1130px ⇒ 左右各空 37px + 28px padding = 65px），1920 宽更空到 257px。
+   🚨 只在本主题放开：全局护栏 `__tests__/page-content-width.test.ts`
+   明确要求其余主题保留分级列宽（再宽会让设置行稀疏）。
+   `app-content-column` 是页面内容列的专属标记，类名本身不动 ⇒ 护栏正则仍能匹配。 */
+html.ecom-light .app-content-column,
+html.ecom-dark .app-content-column {
+  max-width: none;
+}
+
 /* ---- 7. 控件：主按钮 42px 高 / 10px 圆角 / 内高光（参考 .btn-primary） ---- */
 .ecom-light [data-slot='button'],
 .ecom-dark [data-slot='button'] {
