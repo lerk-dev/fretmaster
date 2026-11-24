@@ -14,7 +14,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { THEME_BACKGROUNDS, themeBackgroundColor, FALLBACK_THEME_BACKGROUND } from '@/lib/theme-colors'
+import { THEME_BACKGROUNDS, themeBackgroundColor, FALLBACK_THEME_BACKGROUND, isKnownTheme } from '@/lib/theme-colors'
 
 const layoutSrc = readFileSync('app/layout.tsx', 'utf8')
 
@@ -38,8 +38,8 @@ function inlineClasses(): string[] {
 }
 
 describe('主题底色：内联表与 lib/theme-colors.ts 必须逐项一致', () => {
-  it('内联表解析出 22 项（11 风格 × 明暗）', () => {
-    expect(Object.keys(inlineBackgrounds())).toHaveLength(22)
+  it('内联表解析出 24 项（12 风格 × 明暗）', () => {
+    expect(Object.keys(inlineBackgrounds())).toHaveLength(24)
   })
 
   it('🚨 两张表的键与色号完全一致（漏一项 = 首绘配色与稳态不一致）', () => {
@@ -117,5 +117,44 @@ describe('CSS --background 与内联表 / lib 表三处一致（经典浅色）'
     expect(THEME_BACKGROUNDS.light, `CSS 换算出 ${fromCss}，lib 表却不是这个值`).toBe(fromCss)
     expect(inlineBackgrounds().light, '内联 THEME_BG.light 与 CSS 不一致（首绘闪色）').toBe(fromCss)
     expect(layoutSrc, 'viewport.themeColor 的 light 与 CSS 不一致（浏览器 UI 色差）').toContain(`color: '${fromCss}'`)
+  })
+})
+
+/**
+ * 🚨 2026-11-21：新增「墨绿工作台」主题时发现的第五份手抄表 ——
+ * `app/page.tsx` 的主题应用副作用里既有一份写死的主题类名数组，又有一份写死的底色表。
+ * 后者缺 ecom ⇒ 浅色主题下 html/body 的内联底色落到深灰兜底（overscroll 露深色）；
+ * 前者缺 ecom ⇒ 从 ecom 切走时旧类不被移除，而 `.ecom-*` 定义在 globals.css 末尾，
+ * 变量永远被它覆盖（用户表现为「切不回去」）。
+ * 现在两份都从 `lib/theme-colors.ts` 派生，这里用源码钉住，防止再手抄。
+ */
+describe('主题类名 / 底色只能有一个真相源', () => {
+  const pageSrc = readFileSync('app/page.tsx', 'utf8')
+
+  it('app/page.tsx 的主题类清单一律从 THEME_BACKGROUNDS 派生（不手写数组）', () => {
+    expect(pageSrc).not.toMatch(/allThemeClasses\s*=\s*\[/)
+    expect(pageSrc).toContain('Object.keys(THEME_BACKGROUNDS)')
+  })
+
+  it('app/page.tsx 不再手写主题→底色映射表', () => {
+    expect(pageSrc).not.toContain('themeBgMap')
+    expect(pageSrc).toContain('themeBackgroundColor(activeTheme)')
+  })
+
+  it('🚨 app/page.tsx 用 isKnownTheme 挡住导入/手改带来的未知主题值', () => {
+    // 未知值直接 classList.add ⇒ html 上没有主题类 ⇒ 语义变量全空 ⇒ 黑字深底不可读。
+    expect(pageSrc).toContain('isKnownTheme(theme)')
+    expect(pageSrc).toContain('html.classList.add(activeTheme)')
+    expect(pageSrc).toContain("if (!known) setTheme('dark')")
+  })
+
+  it('isKnownTheme：表内全真，未知/空/非字符串全假', () => {
+    for (const key of Object.keys(THEME_BACKGROUNDS)) {
+      expect(isKnownTheme(key), key).toBe(true)
+    }
+    expect(isKnownTheme('nope-theme')).toBe(false)
+    expect(isKnownTheme('')).toBe(false)
+    expect(isKnownTheme(null)).toBe(false)
+    expect(isKnownTheme(42)).toBe(false)
   })
 })

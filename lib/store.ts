@@ -137,9 +137,11 @@ export type ThemeMode =
   | 'lavender-light'
   | 'carbon-dark'
   | 'carbon-light'
+  | 'ecom-dark'
+  | 'ecom-light'
 
 // 主题风格（不含明暗）
-export type ThemeStyle = 'classic' | 'forest' | 'ocean' | 'sunset' | 'monochrome' | 'rose' | 'midnight' | 'sand' | 'celadon' | 'lavender' | 'carbon'
+export type ThemeStyle = 'classic' | 'forest' | 'ocean' | 'sunset' | 'monochrome' | 'rose' | 'midnight' | 'sand' | 'celadon' | 'lavender' | 'carbon' | 'ecom'
 // 明暗模式
 export type ThemeBrightness = 'dark' | 'light'
 
@@ -156,6 +158,8 @@ export const parseTheme = (theme: ThemeMode): { style: ThemeStyle; brightness: T
   if (theme.startsWith('celadon')) return { style: 'celadon', brightness }
   if (theme.startsWith('lavender')) return { style: 'lavender', brightness }
   if (theme.startsWith('carbon')) return { style: 'carbon', brightness }
+  // 「墨绿工作台」：对齐 ECOM OS 经营工作台（深墨绿侧栏 + 薄荷主色 + 白卡发丝线）
+  if (theme.startsWith('ecom')) return { style: 'ecom', brightness }
   return { style: 'classic', brightness }
 }
 

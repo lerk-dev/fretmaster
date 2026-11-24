@@ -619,6 +619,7 @@ export const TRANSLATIONS = {
         'theme_style_celadon': '青瓷',
         'theme_style_lavender': '薰衣草',
         'theme_style_carbon': '碳黑',
+        'theme_style_ecom': '墨绿工作台',
         'theme_style_classic_desc': '暖象牙白 + 翠绿',
         'theme_style_forest_desc': '暖沙米色 + 森林绿',
         'theme_style_ocean_desc': '淡青雾色 + 深海蓝',
@@ -630,6 +631,7 @@ export const TRANSLATIONS = {
         'theme_style_celadon_desc': '青瓷色 + 深青绿',
         'theme_style_lavender_desc': '淡紫雾 + 紫罗兰',
         'theme_style_carbon_desc': '工业灰 + 钢蓝',
+        'theme_style_ecom_desc': '墨绿侧栏 + 薄荷主色',
         // 调试设置
         // 音阶设置optgroup标签
         // 和弦转换设置选项
@@ -1101,6 +1103,7 @@ export const TRANSLATIONS = {
         'theme_style_celadon': 'Celadon',
         'theme_style_lavender': 'Lavender',
         'theme_style_carbon': 'Carbon',
+        'theme_style_ecom': 'Emerald Desk',
         'theme_style_classic_desc': 'Ivory white + Emerald',
         'theme_style_forest_desc': 'Warm sand + Forest green',
         'theme_style_ocean_desc': 'Mist cyan + Deep blue',
@@ -1112,6 +1115,7 @@ export const TRANSLATIONS = {
         'theme_style_celadon_desc': 'Celadon + Deep teal',
         'theme_style_lavender_desc': 'Purple mist + Violet',
         'theme_style_carbon_desc': 'Industrial gray + Steel blue',
+        'theme_style_ecom_desc': 'Deep green sidebar + Mint',
         // 调试设置
         // 音阶设置optgroup标签
         // 和弦转换设置选项

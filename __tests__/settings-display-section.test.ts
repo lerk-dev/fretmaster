@@ -229,12 +229,12 @@ describe('SettingsDisplaySection', () => {
   })
 
   describe('主题风格色卡', () => {
-    it('渲染 11 个风格按钮，aria-pressed 只标记当前风格', () => {
+    it('渲染 12 个风格按钮，aria-pressed 只标记当前风格', () => {
       const p = mount({ theme: composeTheme('classic', 'dark') })
       // 色卡按钮的判据是「有 title（悬浮说明）」—— 本段里后来加的「指板显示方案」两个按钮
-      // 同样带 aria-pressed，只按 aria-pressed 过滤会把它们一起数进来（实测 13 ≠ 11）。
+      // 同样带 aria-pressed，只按 aria-pressed 过滤会把它们一起数进来（实测 14 ≠ 12）。
       const cards = p.buttons().filter((b) => b.getAttribute('aria-pressed') !== null && b.hasAttribute('title'))
-      expect(cards).toHaveLength(11)
+      expect(cards).toHaveLength(12)
       const pressed = cards.filter((b) => b.getAttribute('aria-pressed') === 'true')
       expect(pressed).toHaveLength(1)
       expect(pressed[0].getAttribute('aria-label')).toBe(tZh('theme_style_classic'))

@@ -1,5 +1,10 @@
 import './globals.css'
 import '@fontsource/noto-music'
+// 「墨绿工作台」主题的拉丁/数字字体（Inter 可变字重）。中文仍走系统栈（与参考页的
+// 「在线用 Google Fonts、离线回落系统中文字体」策略一致），避免把几十 MB 的
+// Noto Sans SC 打进 Tauri 包。
+// 只打 latin 子集：其余 6 个语言子集在本应用永远不会被请求，详见 inter-latin.css。
+import './inter-latin.css'
 import { LayoutShell } from '@/components/layout-shell'
 import { SITE_TITLE, STATIC_DESCRIPTION } from '@/lib/site-meta'
 
@@ -26,7 +31,7 @@ export default function RootLayout({
             try {
               // Pre-hydration 主题应用：在首绘前读取 localStorage 的持久化主题，
               // 避免非深色主题用户加载时看到深色跳变
-              var THEME_CLASSES = ['light','dark','forest-light','forest-dark','ocean-light','ocean-dark','sunset-light','sunset-dark','monochrome-light','monochrome-dark','rose-light','rose-dark','midnight-light','midnight-dark','sand-light','sand-dark','celadon-light','celadon-dark','lavender-light','lavender-dark','carbon-light','carbon-dark'];
+              var THEME_CLASSES = ['light','dark','forest-light','forest-dark','ocean-light','ocean-dark','sunset-light','sunset-dark','monochrome-light','monochrome-dark','rose-light','rose-dark','midnight-light','midnight-dark','sand-light','sand-dark','celadon-light','celadon-dark','lavender-light','lavender-dark','carbon-light','carbon-dark','ecom-light','ecom-dark'];
               // 各主题的初始背景色（与 globals.css 中 --background 对应）
               var THEME_BG = {
                 'light': '#e1d9cc', 'dark': '#101317',
@@ -39,7 +44,8 @@ export default function RootLayout({
                 'sand-light': '#ede0c8', 'sand-dark': '#1a140d',
                 'celadon-light': '#dce8e0', 'celadon-dark': '#0a1410',
                 'lavender-light': '#e2dcec', 'lavender-dark': '#0f0a1a',
-                'carbon-light': '#e0e0e0', 'carbon-dark': '#0a0a0a'
+                'carbon-light': '#e0e0e0', 'carbon-dark': '#0a0a0a',
+                'ecom-light': '#f4f6f5', 'ecom-dark': '#0b1713'
               };
               var raw = localStorage.getItem('fretmaster-store');
               var theme = 'dark';

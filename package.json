@@ -1,6 +1,6 @@
 {
   "name": "fretmaster",
-  "version": "0.2.248",
+  "version": "0.2.253",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -25,6 +25,7 @@
     "hooks:uninstall": "git config --unset core.hooksPath || true"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
     "@fontsource/noto-music": "^5.2.8",
     "@hookform/resolvers": "^3.9.1",
     "@radix-ui/react-accordion": "1.2.12",

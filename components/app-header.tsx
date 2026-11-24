@@ -202,7 +202,11 @@ export const AppHeader = memo(function AppHeader({
 
   return (
 <header className={cn('app-header border-b border-border/50 bg-card sticky top-0 z-50', isPlaying && 'app-header--live')}>
-  <div className="container mx-auto px-4 h-14 flex items-center justify-between">
+  {/* 顶栏内容铺满全宽：原来用 `container mx-auto`，Tailwind 默认 container 会按断点
+      限宽并居中（≥1536px 时 max-width:1536px ⇒ 1920 屏右侧空 192px），
+      与参考页「顶栏操作贴右边缘留固定 padding」的布局不一致。
+      改成 w-full + 同样的 px-4，窄屏可用宽不变（仍按 360-32=328 计算）。 */}
+  <div className="w-full px-4 h-14 flex items-center justify-between">
     {/* 左：logo + 标题。窄屏（≈360px）练习中时右组（得分/计时/三个按钮）约 250px，
         标题块必须能收缩，否则**整组控件被挤出屏幕右缘**（真机实测：设置按钮落在 x=370→402，
         父级 `overflow-hidden` 直接裁掉 ⇒ 练习中根本点不到设置）。

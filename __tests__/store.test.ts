@@ -76,7 +76,7 @@ const DEFAULT_LEVEL_ID = 'single_chord_tones_root'
 describe('主题：parseTheme / composeTheme / isLightTheme', () => {
   const STYLES = [
     'classic', 'forest', 'ocean', 'sunset', 'monochrome', 'rose',
-    'midnight', 'sand', 'celadon', 'lavender', 'carbon',
+    'midnight', 'sand', 'celadon', 'lavender', 'carbon', 'ecom',
   ] as const
 
   it('parseTheme 与 composeTheme 全枚举互逆', () => {

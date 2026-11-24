@@ -36,7 +36,7 @@
 
   /* ===== 材质层（「制琴师工作台」视觉语言）=====
      这些**不是**语义色，而是装饰材质：黄铜件、纸面高光、投影色。
-     从主题色派生或按明暗给不同值 ⇒ 22 套主题共享同一套材质语言，不会各自漂移。 */
+     从主题色派生或按明暗给不同值 ⇒ 24 套主题共享同一套材质语言，不会各自漂移。 */
   /* 黄铜：分隔线、选中标记、小圆点（深色下提亮，见 .dark） */
   --brass: 36 55% 46%;
   /* 展示字体：只用于品牌字与英文标题，正文/中文标题仍走 sans（可读性优先） */
@@ -1805,7 +1805,7 @@ html body[data-scroll-locked] {
        不做大面积金色，避免廉价感；
      · 深度：卡片顶部 1px 内高光 + 双层投影（近影定形、远影托起），使纸面浮在纸面之上。
 
-   ⚠️ 全部用主题变量派生 ⇒ 22 套主题自动跟随，不写死任何十六进制色。
+   ⚠️ 全部用主题变量派生 ⇒ 24 套主题自动跟随，不写死任何十六进制色。
    ⚠️ 装饰层一律 pointer-events:none，不参与命中测试；不做大面积模糊（Tauri WebView 上耗 GPU）。
    ========================================================================== */
 
@@ -2253,4 +2253,315 @@ html body[data-scroll-locked] {
     transform: translate3d(-5px, -4px, 0);
     opacity: 1;
   }
+}
+
+/* ==========================================================================
+   墨绿工作台（ecom）—— 「ECOM OS 经营工作台」主题（2026-11-21）
+
+   来源：`local-only/ref/ecommerce-dashboard.html`（设计令牌全部取自该页取样值，
+   逐项换算成 HSL 三元组，因为全站语义色都走 `hsl(var(--x))`）。
+
+   与其余 11 套风格的根本差别：它们只换色，共享「制琴师工作台」的材质语言
+   （纸纤维画布 / 奶油纸卡 / 黄铜饰线）。而本主题要**完全匹配**参考页的视觉，
+   所以必须同时改写结构材质：
+     · 画布   → 右上角一抹冷灰径向光（无纤维、无漂移）
+     · 卡片   → 纯白 14px 圆角 + 1px 发丝边 + 单层柔和投影（无顶高光、无入场抬起）
+     · 页头   → 白底 + 1px 发丝线（去掉黄铜渐变）
+     · 侧栏   → 深墨绿 #102B24，导航白字胶囊（去掉黄铜竖线标记）
+     · 字体   → Inter（本地 woff2，数字/拉丁）+ 系统中文字体栈
+   这些都写在本文件末尾、只挂在 `.ecom-light` / `.ecom-dark` 前缀下，
+   ⇒ 其余主题一行都不受影响（特异性也足够压过 Tailwind 的单类工具类）。
+
+   ⚠️ 改 --background 的色值时同步 app/layout.tsx 内联 THEME_BG 与 lib/theme-colors.ts
+      （护栏：__tests__/theme-colors.test.ts 逐项比对）。
+   ========================================================================== */
+
+.ecom-light {
+  color-scheme: light;
+  --background: 150 10% 96.1%;     /* #F4F6F5 页面底 */
+  --foreground: 159 38% 8.8%;      /* #0E1F19 主文字 */
+  --card: 0 0% 100%;               /* #FFFFFF 卡片 */
+  --card-foreground: 159 38% 8.8%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 159 38% 8.8%;
+  --primary: 162 66% 28.4%;        /* #19785C 主按钮 */
+  --primary-foreground: 0 0% 100%;
+  --secondary: 150 17% 97.6%;      /* #F8FAF9 列表行底 */
+  --secondary-foreground: 158 19% 16.5%;
+  --muted: 150 14% 94.5%;
+  --muted-foreground: 159 6% 47.5%; /* #72807B 说明文字 */
+  --accent: 23 56% 46.5%;          /* #B96734 暖橙（待办标签） */
+  --accent-foreground: 0 0% 100%;
+  --destructive: 0 68% 48%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 150 10% 92.2%;         /* #E9EDEB 发丝线 */
+  --input: 150 10% 92.2%;
+  --ring: 162 66% 28.4%;
+
+  /* 材质层：本主题不出现黄铜，饰线一律退回发丝灰绿（见下方覆写） */
+  --brass: 150 10% 80%;
+  --shadow-color: 164 46% 12%;
+  --hairline-top: 0 0% 100%;
+
+  /* 参考页的语义补充色（只在 ecom 覆写里用） */
+  --ecom-deep: 164 46% 11.6%;      /* #102B24 侧栏底 */
+  --ecom-deep-2: 164 44% 15.7%;    /* #163A2F */
+  --ecom-hero-a: 167 51% 15.3%;    /* #133B32 */
+  --ecom-hero-b: 163 60% 27.6%;    /* #1C7159 */
+  --ecom-mint-bg: 157 49% 91.6%;   /* #DFF4EC 实时徽标底 */
+  --ecom-mint-ink: 162 63% 33.1%;  /* #1F8A6A */
+  --ecom-warn-bg: 27 100% 95.7%;   /* #FFF3E9 */
+  --ecom-warn-ink: 23 56% 46.5%;   /* #B96734 */
+  --ecom-line: 150 10% 92.2%;      /* #E9EDEB */
+  --ecom-row: 150 17% 97.6%;       /* #F8FAF9 */
+  --ecom-primary-hover: 161 67% 24.7%; /* #15694F */
+
+  /* 字体：拉丁/数字走 Inter（@fontsource-variable/inter，随包分发），
+     中文回落系统栈 —— 与参考页「在线用 Google Fonts、离线回落系统」的策略一致，
+     且不把几十 MB 的 Noto Sans SC 打进 Tauri 安装包。 */
+  --font-ecom: 'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Noto Sans SC',
+    'Microsoft YaHei', 'Hiragino Sans GB', system-ui, -apple-system, sans-serif;
+  /* 品牌字也回到无衬线（参考页没有衬线展示字） */
+  --font-display: var(--font-ecom);
+}
+
+.ecom-dark {
+  color-scheme: dark;
+  --background: 160 35% 6.7%;      /* #0B1713 */
+  --foreground: 150 25% 92.2%;     /* #E6F0EB */
+  --card: 160 32% 9.2%;            /* #101F1A */
+  --card-foreground: 150 25% 92.2%;
+  --popover: 160 32% 11%;
+  --popover-foreground: 150 25% 92.2%;
+  --primary: 161 61% 42.4%;        /* #2AAE85 深底上提亮一档 */
+  --primary-foreground: 160 35% 6.7%;
+  --secondary: 160 26% 13%;
+  --secondary-foreground: 150 25% 92.2%;
+  --muted: 160 24% 12%;
+  --muted-foreground: 159 11% 60.6%; /* #8FA69E */
+  --accent: 24 83% 64.7%;          /* #F0975A */
+  --accent-foreground: 160 35% 6.7%;
+  --destructive: 0 62% 58%;
+  --destructive-foreground: 150 25% 92.2%;
+  --border: 160 24% 17%;
+  --input: 160 26% 13%;
+  --ring: 161 61% 42.4%;
+
+  --brass: 160 20% 34%;
+  --shadow-color: 0 0% 0%;
+  --hairline-top: 0 0% 100%;
+
+  --ecom-deep: 162 40% 7.5%;
+  --ecom-deep-2: 162 34% 12%;
+  --ecom-hero-a: 164 40% 10%;
+  --ecom-hero-b: 161 45% 26%;
+  --ecom-mint-bg: 161 40% 16%;
+  --ecom-mint-ink: 160 50% 62%;
+  --ecom-warn-bg: 23 40% 16%;
+  --ecom-warn-ink: 24 70% 62%;
+  --ecom-line: 160 24% 17%;
+  --ecom-row: 160 26% 12%;
+  --ecom-primary-hover: 161 55% 50%;
+
+  --font-ecom: 'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Noto Sans SC',
+    'Microsoft YaHei', 'Hiragino Sans GB', system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-ecom);
+}
+
+/* ---- 0. 滚动条槽 ----
+   全局 `html { overflow-y:scroll; scrollbar-gutter:stable }` 在没有真实滚动条时
+   仍预留约 8px ⇒ 顶栏墨绿底只画到 x=视口宽-8，右侧露出一条页面底色的白边
+   （截图实测 1440 宽下 x=1432..1439 是 #F4F6F5）。ecom 主题不预留这条槽。 */
+html.ecom-light,
+html.ecom-dark {
+  scrollbar-gutter: auto;
+}
+
+/* ---- 1. 字体：全站无衬线（Inter 打头，中文系统栈兜底）---- */
+.ecom-light body,
+.ecom-dark body,
+.ecom-light .brand-wordmark,
+.ecom-dark .brand-wordmark {
+  font-family: var(--font-ecom);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* ---- 2. 主画布：参考页的右上冷光，去掉纸纤维与漂移 ---- */
+.ecom-light .app-canvas::before {
+  background-image: radial-gradient(1100px 520px at 100% -6%, #EDF2F0 0%, rgba(237, 242, 240, 0) 62%);
+  animation: none;
+  opacity: 1;
+}
+.ecom-dark .app-canvas::before {
+  background-image: radial-gradient(1100px 520px at 100% -6%, rgba(42, 174, 133, 0.12) 0%, rgba(42, 174, 133, 0) 62%);
+  animation: none;
+  opacity: 1;
+}
+
+/* ---- 3. 卡片：纯白 + 14px 圆角 + 1px 发丝边 + 单层柔和投影 ----
+   参考 .stat / .panel：`border:1px solid #E9EDEB; border-radius:14px;
+   box-shadow:0 1px 2px rgba(16,43,36,.04), 0 8px 24px -18px rgba(16,43,36,.18)` */
+.ecom-light .surface-card {
+  border-radius: 14px;
+  border-color: hsl(var(--ecom-line));
+  background-image: none;
+  box-shadow: 0 1px 2px rgba(16, 43, 36, 0.04), 0 8px 24px -18px rgba(16, 43, 36, 0.18);
+  animation: none;
+}
+.ecom-light .surface-card::before {
+  display: none;
+}
+.ecom-dark .surface-card {
+  border-radius: 14px;
+  border-color: hsl(var(--ecom-line));
+  background-image: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -18px rgba(0, 0, 0, 0.6);
+  animation: none;
+}
+.ecom-dark .surface-card::before {
+  display: none;
+}
+
+/* ---- 4. 页头 ----
+   浅色模式的页头也走墨绿（与侧栏同色，形成 L 型深色框架）。
+   🚨 不逐个改 header 里的组件类名：直接在 .app-header 上重定义语义变量，
+   内部 `text-foreground` / `text-muted-foreground` / `bg-primary/10` /
+   `ring-primary/15` / `hover:bg-secondary/*` 这些 Tailwind 类会自动跟随
+   （铁律 12：同一信息只留一份判定）。Radix 的设置抽屉 Portal 到 body，
+   读不到这些局部变量，因此抽屉本身仍是浅色。 */
+.ecom-light .app-header {
+  background-image: none;
+  background-color: hsl(var(--ecom-deep));
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+  --foreground: 150 20% 98%;
+  --muted-foreground: 150 14% 72%;
+  --primary: 158 45% 80%;
+  --primary-foreground: 164 46% 11%;
+  --secondary: 164 40% 24%;
+  --secondary-foreground: 150 20% 98%;
+  --border: 0 0% 100%;
+  --input: 0 0% 100%;
+  /* 🚨 图标按钮（Button ghost）没有自带 text-*，继承 header 的 color。
+     只改变量不够 —— header 自身仍从 body 继承深墨色 ⇒ 图标在深绿底上消失。 */
+  color: hsl(var(--foreground));
+  /* 练习中的流动光带（.app-header--live::after）读 --brass / --primary，
+     这里换成薄荷色，避免黄铜色落在深绿上显脏 */
+  --brass: 157 49% 70%;
+}
+/* 只在非练习态盖掉静态发丝线：练习态要保留 .app-header--live::after 的流光 */
+.ecom-light .app-header:not(.app-header--live)::after {
+  background: rgba(255, 255, 255, 0.12);
+}
+.ecom-dark .app-header {
+  background-image: none;
+  background-color: hsl(var(--card));
+  border-bottom-color: hsl(var(--ecom-line));
+}
+.ecom-dark .app-header::after {
+  background: hsl(var(--ecom-line));
+}
+
+/* ---- 5. 侧栏：深墨绿 + 白字胶囊导航（参考 .sidebar / .nav-item） ----
+   宽 254px（参考 --sidebar），折叠态 76px（参考 ≤1024px 断点）。
+   折叠标记由 app/page.tsx 的 `data-collapsed` 提供。 */
+.ecom-light .app-sidebar,
+.ecom-dark .app-sidebar {
+  width: 254px;
+  background-color: hsl(var(--ecom-deep));
+  border-right-color: transparent;
+}
+.ecom-light .app-sidebar[data-collapsed='1'],
+.ecom-dark .app-sidebar[data-collapsed='1'] {
+  width: 76px;
+}
+.ecom-light .app-sidebar [role='tab'],
+.ecom-dark .app-sidebar [role='tab'] {
+  border-radius: 10px;
+  font-size: 13.5px;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.66);
+}
+.ecom-light .app-sidebar [role='tab']:hover,
+.ecom-dark .app-sidebar [role='tab']:hover {
+  background-color: rgba(255, 255, 255, 0.055);
+  color: #d6e4df;
+}
+.ecom-light .app-sidebar [role='tab'][aria-selected='true'],
+.ecom-dark .app-sidebar [role='tab'][aria-selected='true'] {
+  background-color: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+/* 去掉「制琴师工作台」的 3px 黄铜竖线标记 */
+.ecom-light .app-sidebar [role='tab'][aria-selected='true']::before,
+.ecom-dark .app-sidebar [role='tab'][aria-selected='true']::before {
+  display: none;
+}
+/* 侧栏底部的折叠按钮与分隔线跟着深底走（否则灰字在墨绿上几乎看不见） */
+.ecom-light .app-sidebar button:not([role='tab']),
+.ecom-dark .app-sidebar button:not([role='tab']) {
+  color: rgba(255, 255, 255, 0.45);
+}
+.ecom-light .app-sidebar button:not([role='tab']):hover,
+.ecom-dark .app-sidebar button:not([role='tab']):hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.ecom-light .app-sidebar .border-t,
+.ecom-dark .app-sidebar .border-t {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* ---- 6. 主区留白对齐参考页（24 / 28 / 44）：只作用于普通模式 ---- */
+@media (min-width: 768px) {
+  /* .ecom-* 挂在 <html> 自己身上 ⇒ 必须用 `html.ecom-light` 而不是后代选择器
+     （`.ecom-light main` 要求 .ecom-light 是 main 的祖先，html 自身不算）。 */
+  html.ecom-light:not(.fullscreen-mode) main.flex-1,
+  html.ecom-dark:not(.fullscreen-mode) main.flex-1 {
+    padding: 24px 28px 44px;
+  }
+}
+
+/* ---- 7. 控件：主按钮 42px 高 / 10px 圆角 / 内高光（参考 .btn-primary） ---- */
+.ecom-light [data-slot='button'],
+.ecom-dark [data-slot='button'] {
+  border-radius: 10px;
+}
+.ecom-light [data-slot='button'].bg-primary,
+.ecom-dark [data-slot='button'].bg-primary {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 0 1px 2px rgba(16, 60, 45, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.ecom-light [data-slot='button'].bg-primary:hover {
+  background-color: hsl(var(--ecom-primary-hover));
+}
+
+/* ---- 8. 徽章：薄荷胶囊（参考 .badge：11px / 600 / 999px） ---- */
+.ecom-light [data-slot='badge'].bg-primary,
+.ecom-dark [data-slot='badge'].bg-primary {
+  background-color: hsl(var(--ecom-mint-bg));
+  color: hsl(var(--ecom-mint-ink));
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* ---- 9. 小节标题：去掉菱形黄铜铆钉（参考页无此装饰） ---- */
+.ecom-light .section-title::before,
+.ecom-dark .section-title::before {
+  display: none;
+}
+/* ---- 10. 导航项高度 42px（参考 .nav-item），卡片标题字重 700（参考 .panel-title）---- */
+.ecom-light .app-sidebar [role='tab'],
+.ecom-dark .app-sidebar [role='tab'] {
+  min-height: 42px;
+}
+.ecom-light .surface-card h3,
+.ecom-dark .surface-card h3 {
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }

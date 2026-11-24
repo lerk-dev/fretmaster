@@ -164,6 +164,8 @@ export function SettingsDisplaySection({
           { id: 'celadon', name: t('theme_style_celadon'), desc: t('theme_style_celadon_desc'), shortName: t('theme_style_celadon').slice(0, 1), lightBg: 'hsl(165 18% 87%)', darkBg: 'hsl(170 20% 6%)', lightPrimary: 'hsl(172 58% 28%)', darkPrimary: 'hsl(172 55% 44%)' },
           { id: 'lavender', name: t('theme_style_lavender'), desc: t('theme_style_lavender_desc'), shortName: t('theme_style_lavender').slice(0, 1), lightBg: 'hsl(265 18% 89%)', darkBg: 'hsl(260 26% 7%)', lightPrimary: 'hsl(262 60% 38%)', darkPrimary: 'hsl(262 60% 58%)' },
           { id: 'carbon', name: t('theme_style_carbon'), desc: t('theme_style_carbon_desc'), shortName: t('theme_style_carbon').slice(0, 1), lightBg: 'hsl(215 10% 88%)', darkBg: 'hsl(215 14% 6%)', lightPrimary: 'hsl(212 45% 32%)', darkPrimary: 'hsl(212 55% 52%)' },
+          // 墨绿工作台：色卡两半直接取参考页的页面底 / 侧栏底与主色，切之前就能看到观感
+          { id: 'ecom', name: t('theme_style_ecom'), desc: t('theme_style_ecom_desc'), shortName: t('theme_style_ecom').slice(0, 1), lightBg: 'hsl(150 10% 96%)', darkBg: 'hsl(164 46% 12%)', lightPrimary: 'hsl(162 66% 28%)', darkPrimary: 'hsl(161 61% 42%)' },
         ]
         return (
           <div className="space-y-2">

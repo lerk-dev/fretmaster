@@ -1,0 +1,19 @@
+/* Inter 可变字体的「只打 latin」入口。
+
+   为什么不用 `@fontsource-variable/inter` 的 index.css：
+   它一次声明 7 个子集（cyrillic-ext / cyrillic / greek-ext / greek /
+   vietnamese / latin-ext / latin）。本应用只有中文 + 拉丁字母 + 数字，
+   浏览器运行时**只会下载 latin 那一个**，但其余 6 个 woff2 仍会被 Next/Tauri
+   全量打进产物（实测 380KB 的 media 目录里有 168KB 永远不会被请求）。
+
+   保留 latin 子集的原始 unicode-range，保证与包内 index.css 行为一致；
+   中文由系统字体栈接管，♯/♭ 由 @fontsource/noto-music 接管（见 globals.css
+   的 --font-fretboard），都不依赖这里的字形。 */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}

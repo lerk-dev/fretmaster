@@ -71,7 +71,7 @@ import {
 } from "@/lib/single-note-tour"
 import { guitarPositionToMidi } from "@/lib/guitar-sound"
 import { applyRootFontSize } from "@/lib/display-scale"
-import { themeBackgroundColor } from "@/lib/theme-colors"
+import { themeBackgroundColor, THEME_BACKGROUNDS, isKnownTheme } from "@/lib/theme-colors"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import {
   Dialog,
@@ -237,32 +237,29 @@ export default function FretMasterPage() {
   useEffect(() => {
     setMounted(true)
     setIsTauri(isTauriEnv())
-    // 清除所有主题类，仅保留当前主题
-    const allThemeClasses = ['light', 'dark', 'forest-light', 'forest-dark', 'ocean-light', 'ocean-dark', 'sunset-light', 'sunset-dark', 'monochrome-light', 'monochrome-dark', 'rose-light', 'rose-dark', 'midnight-light', 'midnight-dark', 'sand-light', 'sand-dark', 'celadon-light', 'celadon-dark', 'lavender-light', 'lavender-dark', 'carbon-light', 'carbon-dark']
+    // 🚨 主题类名全集取自 `lib/theme-colors.ts` 的底色表键（唯一真相源）。
+    // 这里原先手写了第五份列表，新增 ecom 主题后漏项 ⇒ 从 ecom 切走时旧类
+    // 不会被移除，而 `.ecom-*` 定义在 globals.css 末尾 ⇒ 变量永远被它覆盖，
+    // 用户表现为「切不回去」。
+    const allThemeClasses = Object.keys(THEME_BACKGROUNDS)
+    // 🚨 设置导入 / 手改 localStorage 可能塞进未知主题值（实测 `nope-theme`）：
+    // 若照原样 classList.add，html 上不会有任何主题类 ⇒ 所有语义变量未定义 ⇒
+    // 黑字落深底、卡片透明，整页几乎不可读。这里回退到 dark 并修正 store。
+    const known = isKnownTheme(theme)
+    const activeTheme = known ? theme : 'dark'
     const html = document.documentElement
     allThemeClasses.forEach(cls => html.classList.remove(cls))
-    html.classList.add(theme)
-    // 同步更新 html/body 的 inline 背景色（与 layout.tsx pre-hydration 脚本保持一致）
-    // 避免 overscroll/滚动边界露出深色底
-    const themeBgMap: Record<string, string> = {
-      'light': '#eeebe6', 'dark': '#101317',
-      'forest-light': '#dbe5d6', 'forest-dark': '#0d1410',
-      'ocean-light': '#d9e6f2', 'ocean-dark': '#0a1420',
-      'sunset-light': '#f5e0d4', 'sunset-dark': '#1a0e0a',
-      'monochrome-light': '#e8e8e8', 'monochrome-dark': '#0a0a0a',
-      'rose-light': '#f0dce0', 'rose-dark': '#1a0d11',
-      'midnight-light': '#dfe1f0', 'midnight-dark': '#080a1a',
-      'sand-light': '#ede0c8', 'sand-dark': '#1a140d',
-      'celadon-light': '#dce8e0', 'celadon-dark': '#0a1410',
-      'lavender-light': '#e2dcec', 'lavender-dark': '#0f0a1a',
-      'carbon-light': '#e0e0e0', 'carbon-dark': '#0a0a0a'
-    }
-    const bg = themeBgMap[theme] || '#101317'
+    html.classList.add(activeTheme)
+    // 同步更新 html/body 的 inline 背景色（与 layout.tsx pre-hydration 脚本用同一张表）
+    // 避免 overscroll/滚动边界露出深色底。
+    // 这里也曾经是手抄表（且 'light' 写成了 #eeebe6，与真相源 #e1d9cc 漂移）。
+    const bg = themeBackgroundColor(activeTheme)
     html.style.backgroundColor = bg
     if (document.body) {
       document.body.style.backgroundColor = bg
     }
-  }, [theme])
+    if (!known) setTheme('dark')
+  }, [theme, setTheme])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -2244,6 +2241,10 @@ export default function FretMasterPage() {
           {/* Sidebar */}
           <aside
             data-onboarding="practice-tabs"
+            // 「墨绿工作台」主题的侧栏宽 254px / 折叠 76px（参考页 --sidebar），
+            // 与默认的 w-56 / w-14 不同 ⇒ 用 data 属性把折叠状态交给 CSS 判定，
+            // 其余主题不读这个属性，行为不变。
+            data-collapsed={sidebarCollapsed ? '1' : '0'}
             className={cn(
               "app-sidebar border-r border-border/50 bg-card hidden md:flex flex-col",
               sidebarCollapsed ? "w-14" : "w-56"
