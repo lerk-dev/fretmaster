@@ -302,18 +302,18 @@ describe('老存档的伴奏设置补齐（#5）', () => {
     flash: false,
   }
 
-  it('老 blob 没有伴奏字段 ⇒ 补默认：关闭 / swing / 60', () => {
+  it('老 blob 没有伴奏字段 ⇒ 补新手默认：开启 / simple / 60（与 merge 同口径）', () => {
     const migrated = migratePersistedState({ metronome: oldMetronome }, 2)
-    expect(migrated.metronome.accompanimentEnabled).toBe(false)
-    expect(migrated.metronome.accompanimentStyle).toBe('swing')
+    expect(migrated.metronome.accompanimentEnabled).toBe(true)
+    expect(migrated.metronome.accompanimentStyle).toBe('simple')
     expect(migrated.metronome.accompanimentVolume).toBe(60)
   })
 
-  it('非法风格收敛到 swing，越界音量钳到 0..100', () => {
+  it('非法风格收敛到 simple，越界音量钳到 0..100', () => {
     const migrated = migratePersistedState({
       metronome: { ...oldMetronome, accompanimentStyle: 'jazz', accompanimentVolume: 500 },
     }, 2)
-    expect(migrated.metronome.accompanimentStyle).toBe('swing')
+    expect(migrated.metronome.accompanimentStyle).toBe('simple')
     expect(migrated.metronome.accompanimentVolume).toBe(100)
   })
 
@@ -341,11 +341,11 @@ describe('老存档的伴奏设置补齐（#5）', () => {
 describe('同版本老存档（version 2 但缺新字段）在 merge 时补齐', () => {
   const oldMetronome = { enabled: false, bpm: 100, beatsPerMeasure: 4, sound: true, flash: false }
 
-  it('mergePersistedState：缺 accompanimentVolume ⇒ 补 60，风格补 swing', () => {
+  it('mergePersistedState：缺 accompanimentVolume ⇒ 补 60，风格补 simple', () => {
     const merged = mergePersistedState({ metronome: oldMetronome }, useAppStore.getState())
     expect(merged.metronome.accompanimentVolume).toBe(60)
-    expect(merged.metronome.accompanimentEnabled).toBe(false)
-    expect(merged.metronome.accompanimentStyle).toBe('swing')
+    expect(merged.metronome.accompanimentEnabled).toBe(true)
+    expect(merged.metronome.accompanimentStyle).toBe('simple')
     // 老存档里已有的值必须保留
     expect(merged.metronome.bpm).toBe(100)
   })
@@ -363,7 +363,7 @@ describe('同版本老存档（version 2 但缺新字段）在 merge 时补齐',
     await useAppStore.persist.rehydrate()
     const metronome = useAppStore.getState().metronome
     expect(metronome.accompanimentVolume).toBe(60)
-    expect(metronome.accompanimentStyle).toBe('swing')
+    expect(metronome.accompanimentStyle).toBe('simple')
     expect(metronome.bpm).toBe(100)
   })
 })

@@ -102,6 +102,8 @@ function render(props: Record<string, unknown> = {}) {
       onAccompanimentStyleChange: track('accompanimentStyle'),
       accompanimentVolume: 60,
       onAccompanimentVolumeChange: track('accompanimentVolume'),
+      accompanimentHalfSpeed: true,
+      onAccompanimentHalfSpeedChange: track('accompanimentHalfSpeed'),
       shouldVoiceLead: true,
       onShouldVoiceLeadChange: track('voiceLead'),
       shouldRandomizeKeyOnRepeat: false,
@@ -137,6 +139,7 @@ function render(props: Record<string, unknown> = {}) {
     buttons: [...container.querySelectorAll('button')] as HTMLButtonElement[],
     comboboxes: [...container.querySelectorAll('[role="combobox"]')] as HTMLButtonElement[],
     switches: [...container.querySelectorAll('[role="switch"]')] as HTMLElement[],
+    switchById: (id: string) => container.querySelector(`#${id}`) as HTMLElement | null,
     textareas: [...container.querySelectorAll('textarea')],
     inputs: [...container.querySelectorAll('input')] as HTMLInputElement[],
     text: container.textContent ?? '',
@@ -354,11 +357,11 @@ describe('Select 回调：回传的是 value，不是界面文案', () => {
 
   it('顺序：下拉与「声部连接禁用」是同一数据源的两个出口 —— 选 random 后声部连接变禁用', () => {
     const r = render({ chordPlayOrder: 'asc' })
-    expect(r.snap().switches[1].hasAttribute('disabled')).toBe(false)
+    expect(r.snap().switchById('shouldVoiceLead')!.hasAttribute('disabled')).toBe(false)
     r.pickOption(1, t('order_random'))
     expect(r.calls.order).toEqual([['random']])
     // 回调是给父组件的；本组件是受控的，界面不会自己变 —— 这条断言用来钉住「禁用只取决于 props」
-    expect(r.snap().switches[1].hasAttribute('disabled')).toBe(false)
+    expect(r.snap().switchById('shouldVoiceLead')!.hasAttribute('disabled')).toBe(false)
     r.unmount()
   })
 })
@@ -378,18 +381,24 @@ describe('开关与联动', () => {
       progressionRepeat: true, shouldVoiceLead: true, shouldRandomizeKeyOnRepeat: true,
       showChordFretboard: false, showChordStructure: true, showChordKeyboard: false,
     })
-    expect(r.snap().switches.map((s) => s.getAttribute('data-state')))
-      .toEqual(['checked', 'checked', 'checked', 'unchecked', 'checked', 'unchecked', 'unchecked', 'unchecked'])
+    const state = (id: string) => r.snap().switchById(id)?.getAttribute('data-state')
+    // 按 id 断言，不用 DOM 顺序 —— 伴奏开关前移到第一行 + 半速新增后，位置索引全变了
+    expect(state('progressionRepeat')).toBe('checked')
+    expect(state('shouldVoiceLead')).toBe('checked')
+    expect(state('shouldRandomizeKeyOnRepeat')).toBe('checked')
+    expect(state('showChordFretboard')).toBe('unchecked')
+    expect(state('showChordStructure')).toBe('checked')
+    expect(state('showChordKeyboard')).toBe('unchecked')
     r.unmount()
   })
 
   it('随机顺序下「声部连接」禁用（随机顺序没有下一个，声部连接无从谈起）', () => {
     const random = render({ chordPlayOrder: 'random' })
-    const vl = random.snap().switches[1]
+    const vl = random.snap().switchById('shouldVoiceLead')!
     expect(vl.hasAttribute('disabled') || vl.getAttribute('data-disabled') !== null).toBe(true)
     random.unmount()
     const asc = render({ chordPlayOrder: 'asc' })
-    const vl2 = asc.snap().switches[1]
+    const vl2 = asc.snap().switchById('shouldVoiceLead')!
     expect(vl2.hasAttribute('disabled')).toBe(false)
     expect(vl2.getAttribute('data-disabled')).toBeNull()
     asc.unmount()
@@ -439,7 +448,7 @@ describe('循环片段（#3）', () => {
 
   it('和弦数 < 2 时循环开关禁用（单和弦没有「循环片段」可言）', () => {
     const r = render({ chordCount: 1 })
-    const loopSwitch = r.snap().switches[r.snap().switches.length - 2]
+    const loopSwitch = r.snap().switchById('chordLoop')!
     expect(loopSwitch.hasAttribute('disabled')).toBe(true)
     r.unmount()
   })
@@ -465,11 +474,23 @@ describe('风格伴奏（#5）', () => {
 
   it('开关回传布尔值（已开 → false）；风格下拉回传 style id', () => {
     const r = render({ accompanimentEnabled: true })
-    r.click(r.snap().switches[r.snap().switches.length - 1])
+    r.click(r.snap().switchById('accompaniment')!)
     expect(r.calls.accompanimentEnabled).toEqual([[false]])
     r.pickOption(2, t('style_rock'))
     expect(r.calls.accompanimentStyle).toEqual([['rock']])
     r.unmount()
+  })
+
+  it('半速开关：伴奏开时才渲染，回传布尔值；伴奏关时不渲染', () => {
+    const off = render({ accompanimentEnabled: false })
+    expect(off.snap().switchById('accompaniment-half-speed')).toBeNull()
+    off.unmount()
+    const on = render({ accompanimentEnabled: true, accompanimentHalfSpeed: true })
+    const sw = on.snap().switchById('accompaniment-half-speed')!
+    expect(sw.getAttribute('data-state')).toBe('checked')
+    on.click(sw)
+    expect(on.calls.accompanimentHalfSpeed).toEqual([[false]])
+    on.unmount()
   })
 })
 

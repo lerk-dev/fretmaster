@@ -17,6 +17,8 @@ import { getNoteIndex, normalizeChordType } from '@/lib/page-theory-functions'
 
 /** 可选风格。新增风格 = 在 `STYLE_PATTERNS` 里加一项 + 补 i18n，不需要改排程代码。 */
 export const ACCOMPANIMENT_STYLE_IDS = [
+  // 新手简易档排第一：非法 id 的兜底也落到它，而不是把新手丢进密集的 swing。
+  'simple',
   'swing',
   'bossa',
   'rock',
@@ -94,8 +96,32 @@ export interface StylePattern {
  * - bossa：底鼓 1、3，军鼓边击 2&、4&，踩镲八分音符；贝斯根-五-根-八度，
  *          第 4 拍后半拍是提前音（bossa 的标志性 anticipation）。
  * - rock：底鼓 1、3、3&，军鼓 2、4（标准 backbeat），踩镲八分音符；贝斯根音铺底 + 五度。
+ * - simple（新手档）：只有正拍，每拍一个轻踩镲给拍点，底鼓 1、3；贝斯只在第 1 拍落一个
+ *   根音长音（整小节）。没有切分、没有反拍、没有贝斯跑动 —— 新手先跟住拍子换和弦，
+ *   再谈律动。半速开关再把整张表拉长一倍。
  */
 export const STYLE_PATTERNS: readonly StylePattern[] = [
+  {
+    id: 'simple',
+    nameKey: 'style_simple',
+    swing: false,
+    drum: [
+      { beat: 0, sub: 0, instrument: 'kick', velocity: 0.5 },
+      { beat: 0, sub: 0, instrument: 'hat', velocity: 0.22 },
+      { beat: 1, sub: 0, instrument: 'hat', velocity: 0.2 },
+      { beat: 2, sub: 0, instrument: 'kick', velocity: 0.42 },
+      { beat: 2, sub: 0, instrument: 'hat', velocity: 0.22 },
+      { beat: 3, sub: 0, instrument: 'hat', velocity: 0.2 },
+    ],
+    bass: [
+      // 整小节一个根音长音（16 个 16 分 = 4 拍），铺底不跑动
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.72, lengthSubs: 16 },
+    ],
+    comp: [
+      // 和弦铺底同样只落一次，时值拉满整小节
+      { beat: 0, sub: 0, velocity: 0.5, lengthSubs: 16 },
+    ],
+  },
   {
     id: 'swing',
     nameKey: 'style_swing',
@@ -372,6 +398,21 @@ export function hitOffsetSeconds(sub: number, beatDurationSec: number, swing: bo
   const s = Math.max(0, Math.min(3, Math.round(sub)))
   if (swing && s === 2) return beatDurationSec * (2 / 3)
   return beatDurationSec * (s / 4)
+}
+
+/**
+ * 半速（half-time）伴奏的拍长倍率。
+ *
+ * 只缩放**伴奏内部**的拍时长（16 分偏移 + 贝斯音长），不动咔哒时钟与拍号循环：
+ * 于是「伴奏 1 拍 = 节拍器 2 拍」，新手有两倍时间去换和弦，而可视化/咔哒仍按原 BPM 走。
+ * 和弦推进本来就是答题驱动（不走节拍器），所以半速不会让伴奏与换和弦错拍。
+ *
+ * 🚨 必须是纯函数并集中在一处：调度器里若各自写 `bpm / 2`，改倍率时就会漏改
+ * （音高偏移 / 音长 / 扫弦时值三处），出现「鼓慢了但贝斯还在原速」这类错拍。
+ */
+export function accompanimentBeatDuration(bpm: number, halfSpeed: boolean): number {
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 80
+  return (60 / safeBpm) * (halfSpeed ? 2 : 1)
 }
 
 /** 低音区基准：C2。贝斯音在此之上按根音 / 和弦音 / 八度叠加。 */

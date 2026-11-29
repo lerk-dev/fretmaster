@@ -578,3 +578,51 @@ describe('风格伴奏（#5）', () => {
     half.unmount()
   })
 })
+
+describe('半速伴奏（新手档）', () => {
+  const base = {
+    styleId: 'simple' as const,
+    // enabled 是 accompaniment 自己的开关（不是调度器的 enabled），这里要开
+    enabled: true,
+    volume: 100,
+    chord: { root: 'C', type: 'Major' },
+  }
+
+  it('半速：伴奏每 2 个咔哒拍才推进一拍 ⇒ 4 拍内的鼓点约为常速的一半', () => {
+    const normal = mount({ bpm: 60, accompaniment: { ...base, halfSpeed: false } })
+    normal.runMs(4100)
+    const normalHats = audio.state.noises.length
+    normal.unmount()
+
+    audio.state.clicks = []
+    audio.state.tones = []
+    audio.state.noises = []
+    act(() => resetMetronomeClock())
+    const half = mount({ bpm: 60, accompaniment: { ...base, halfSpeed: true } })
+    half.runMs(4100)
+    const halfHats = audio.state.noises.length
+    half.unmount()
+
+    // simple 每拍 1 个 hat；常速 4 拍 = 4 个，半速只推进 2 拍 = 2 个
+    expect(normalHats).toBeGreaterThan(0)
+    expect(halfHats, `半速鼓点应约减半：常速 ${normalHats} / 半速 ${halfHats}`).toBeLessThan(normalHats)
+    expect(halfHats).toBeGreaterThan(0)
+  })
+
+  it('半速不影响咔哒时钟：节拍器开时咔哒仍是原 BPM 的等间隔', () => {
+    const p = mount({ bpm: 60, enabled: true, sound: true, accompaniment: { ...base, halfSpeed: true } })
+    p.runMs(2600)
+    const starts = audio.state.clicks.map((c) => c.start).sort((a, b) => a - b)
+    expect(starts.length).toBeGreaterThanOrEqual(2)
+    expect(starts[1] - starts[0]).toBeCloseTo(1, 2) // 60BPM 一拍 1 秒，不是半速的 2 秒
+    p.unmount()
+  })
+
+  it('半速缺省时保持老行为（不传 halfSpeed = 常速）', () => {
+    const p = mount({ bpm: 60, accompaniment: base })
+    p.runMs(2100)
+    expect(audio.state.noises.length).toBeGreaterThan(0)
+    p.unmount()
+  })
+})
+

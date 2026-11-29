@@ -197,7 +197,8 @@ const CASES: Case[] = [
   { label: 'setMetronomeVolume → 越界钳到 100', call: () => S().setMetronomeVolume(250), changed: [{ path: 'metronome.volume', to: 100 }] },
   { label: 'setMetronomeCountIn → metronome.countIn', call: () => S().setMetronomeCountIn(true), changed: [{ path: 'metronome.countIn', to: true }] },
   // #5 风格伴奏
-  { label: 'setAccompanimentEnabled → metronome.accompanimentEnabled', call: () => S().setAccompanimentEnabled(true), changed: [{ path: 'metronome.accompanimentEnabled', to: true }] },
+  { label: 'setAccompanimentEnabled → metronome.accompanimentEnabled', setup: () => S().setAccompanimentEnabled(false), call: () => S().setAccompanimentEnabled(true), changed: [{ path: 'metronome.accompanimentEnabled', to: true }] },
+  { label: 'setAccompanimentHalfSpeed → metronome.accompanimentHalfSpeed', setup: () => S().setAccompanimentHalfSpeed(false), call: () => S().setAccompanimentHalfSpeed(true), changed: [{ path: 'metronome.accompanimentHalfSpeed', to: true }] },
   { label: 'setAccompanimentStyle → metronome.accompanimentStyle', call: () => S().setAccompanimentStyle('bossa'), changed: [{ path: 'metronome.accompanimentStyle', to: 'bossa' }] },
   { label: 'setAccompanimentVolume → metronome.accompanimentVolume', call: () => S().setAccompanimentVolume(35), changed: [{ path: 'metronome.accompanimentVolume', to: 35 }] },
   { label: 'setAccompanimentVolume → 负数钳到 0', call: () => S().setAccompanimentVolume(-20), changed: [{ path: 'metronome.accompanimentVolume', to: 0 }] },
@@ -405,11 +406,11 @@ describe('节拍器参数的钳制（#4 / #14：脏值会把调度器退化成�
 })
 
 describe('伴奏风格的钳制（#5：非法值会让下拉显示空白）', () => {
-  it('非白名单值收敛到默认 swing（从非默认值出发才看得出收敛）', () => {
+  it('非白名单值收敛到默认 simple（从非默认值出发才看得出收敛）', () => {
     S().setAccompanimentStyle('bossa')
     expect(S().metronome.accompanimentStyle).toBe('bossa')
     S().setAccompanimentStyle('jazz' as never)
-    expect(S().metronome.accompanimentStyle).toBe('swing')
+    expect(S().metronome.accompanimentStyle).toBe('simple')
   })
 
   it('clampAccompanimentVolume 越界 / 非法值都收敛', () => {

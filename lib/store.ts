@@ -305,7 +305,11 @@ export function clampMetronomeVolume(value: unknown): number {
 
 // 伴奏音量（0..100，百分比）。与节拍器音量互相独立：鼓/贝斯很响时可以单独压低。
 export const ACCOMPANIMENT_VOLUME_DEFAULT = 60
-export const ACCOMPANIMENT_STYLE_DEFAULT: AccompanimentStyleId = 'swing'
+/**
+ * 默认「简易」风格：新手一进和弦转换页就有能跟上的伴奏，而不是一上来被 swing 的
+ * 密集 ride 淹没。老存档已有的合法风格不覆盖（见 migrate/merge）。
+ */
+export const ACCOMPANIMENT_STYLE_DEFAULT: AccompanimentStyleId = 'simple'
 
 /** 把任意输入夹到 0..100；非有限值回落默认伴奏音量。 */
 export function clampAccompanimentVolume(value: unknown): number {
@@ -335,6 +339,8 @@ export interface MetronomeSettings {
   accompanimentStyle: AccompanimentStyleId
   /** 伴奏独立音量（0..100），与节拍器音量互不影响 */
   accompanimentVolume: number
+  /** 半速：伴奏拍长翻倍（= 2 个咔哒拍），咔哒/可视化不变。新手档默认开。 */
+  accompanimentHalfSpeed: boolean
 }
 
 // 反馈音设置
@@ -540,6 +546,7 @@ export interface AppActions {
   setAccompanimentEnabled: (enabled: boolean) => void
   setAccompanimentStyle: (style: AccompanimentStyleId) => void
   setAccompanimentVolume: (volume: number) => void
+  setAccompanimentHalfSpeed: (halfSpeed: boolean) => void
   setMetronomeSettings: (settings: Partial<MetronomeSettings>) => void
   
   // 反馈音操作
@@ -731,9 +738,11 @@ const initialState: AppState = {
     flash: false,
     volume: METRONOME_VOLUME_DEFAULT,
     countIn: false,
-    accompanimentEnabled: false,
+    // 默认开启 + 简易 + 半速：和弦转换页的新手一进来就有跟得上的伴奏。
+    accompanimentEnabled: true,
     accompanimentStyle: ACCOMPANIMENT_STYLE_DEFAULT,
     accompanimentVolume: ACCOMPANIMENT_VOLUME_DEFAULT,
+    accompanimentHalfSpeed: true,
   },
   
   feedbackSound: {
@@ -923,14 +932,21 @@ export function migratePersistedState(persistedState: any, version: number): any
       persistedState.metronome.volume = clampMetronomeVolume(persistedState.metronome.volume)
       if (typeof persistedState.metronome.countIn !== 'boolean') persistedState.metronome.countIn = false
       // 伴奏（#5）：同样是后加字段。风格必须收敛到白名单，否则下拉会显示空白（Radix Select）。
+      // 缺字段 = 伴奏功能出现之前的老用户，从没设置过 ⇒ 补新手默认（与 merge 同口径）。
+      // 字段存在（哪怕 false）则是显式配置，保留不动。
       if (typeof persistedState.metronome.accompanimentEnabled !== 'boolean') {
-        persistedState.metronome.accompanimentEnabled = false
+        persistedState.metronome.accompanimentEnabled = initialState.metronome.accompanimentEnabled
       }
       if (!isAccompanimentStyleId(persistedState.metronome.accompanimentStyle)) {
         persistedState.metronome.accompanimentStyle = ACCOMPANIMENT_STYLE_DEFAULT
       }
       persistedState.metronome.accompanimentVolume =
         clampAccompanimentVolume(persistedState.metronome.accompanimentVolume)
+      // 半速是新手档新增字段：老存档没有 ⇒ 补 true（新字段没有「显式关过」的意图可尊重）。
+      // 伴奏开关本身保留老值 —— false 可能是用户显式关的，不能臆测覆盖。
+      if (typeof persistedState.metronome.accompanimentHalfSpeed !== 'boolean') {
+        persistedState.metronome.accompanimentHalfSpeed = initialState.metronome.accompanimentHalfSpeed
+      }
     }
     if (persistedState.fullscreenMode !== undefined) {
       persistedState.isFullscreen = persistedState.fullscreenMode
@@ -989,6 +1005,10 @@ export function mergePersistedState<S extends { metronome: MetronomeSettings }>(
   metronome.accompanimentVolume = clampAccompanimentVolume(metronome.accompanimentVolume)
   if (!isAccompanimentStyleId(metronome.accompanimentStyle)) {
     metronome.accompanimentStyle = ACCOMPANIMENT_STYLE_DEFAULT
+  }
+  // 半速字段缺失（老存档）⇒ 用 initialState 的新手默认值，而不是 undefined。
+  if (typeof metronome.accompanimentHalfSpeed !== 'boolean') {
+    metronome.accompanimentHalfSpeed = currentState.metronome.accompanimentHalfSpeed
   }
   return { ...currentState, ...persisted, metronome }
 }
@@ -1123,6 +1143,9 @@ export const useAppStore = create<AppState & AppActions>()(
       })),
       setAccompanimentVolume: (volume) => set((state) => ({
         metronome: { ...state.metronome, accompanimentVolume: clampAccompanimentVolume(volume) }
+      })),
+      setAccompanimentHalfSpeed: (halfSpeed) => set((state) => ({
+        metronome: { ...state.metronome, accompanimentHalfSpeed: !!halfSpeed }
       })),
       // 部分更新：只有显式带了 bpm / beatsPerMeasure / volume 才钳制（`undefined` 表示「本次不改」）。
       setMetronomeSettings: (settings) => set((state) => ({

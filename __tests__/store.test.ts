@@ -18,6 +18,7 @@ import {
   composeTheme,
   isLightTheme,
   migratePersistedState,
+  mergePersistedState,
   remapLegacyLevelId,
   storePartialize,
   type ThemeMode,
@@ -540,3 +541,44 @@ describe('micUserDisabled：默认开的反例证据', () => {
     expect(useAppStore.getState().audio.micEnabled).toBe(false)
   })
 })
+
+describe('新手伴奏默认档（#5 简易/半速）', () => {
+  it('新用户默认：伴奏开启 + 简易风格 + 半速（新手一进来就有跟得上的伴奏）', () => {
+    const m = useAppStore.getState().metronome
+    expect(m.accompanimentEnabled).toBe(true)
+    expect(m.accompanimentStyle).toBe('simple')
+    expect(m.accompanimentHalfSpeed).toBe(true)
+  })
+
+  it('migrate：老存档缺半速字段 ⇒ 补 true；已有的显式 false 保留（不臆测覆盖）', () => {
+    const missing = migratePersistedState(
+      { metronome: { accompanimentEnabled: false, accompanimentStyle: 'swing', accompanimentVolume: 60 } },
+      2
+    )
+    expect(missing.metronome.accompanimentHalfSpeed).toBe(true)
+    expect(missing.metronome.accompanimentEnabled, '显式关掉的伴奏保留').toBe(false)
+
+    const explicit = migratePersistedState(
+      { metronome: { accompanimentHalfSpeed: false } },
+      2
+    )
+    expect(explicit.metronome.accompanimentHalfSpeed).toBe(false)
+  })
+
+  it('merge：同版本老存档（migrate 不跑）缺半速字段也要补，避免 undefined 静音', () => {
+    const merged = mergePersistedState(
+      { metronome: { accompanimentVolume: 60 } },
+      useAppStore.getState()
+    )
+    expect(merged.metronome.accompanimentHalfSpeed).toBe(true)
+  })
+
+  it('setAccompanimentHalfSpeed：翻转立即生效', () => {
+    const s = useAppStore.getState()
+    s.setAccompanimentHalfSpeed(false)
+    expect(useAppStore.getState().metronome.accompanimentHalfSpeed).toBe(false)
+    s.setAccompanimentHalfSpeed(true)
+    expect(useAppStore.getState().metronome.accompanimentHalfSpeed).toBe(true)
+  })
+})
+

@@ -21,6 +21,7 @@ import {
   hitOffsetSeconds,
   bassMidiForChord,
   compHitsAtBeat,
+  accompanimentBeatDuration,
   chordMidiNotes,
   COMP_BASE_MIDI,
   BASS_BASE_MIDI,
@@ -282,3 +283,33 @@ describe('新增风格：Jazz Waltz / Blues / Latin', () => {
     }
   })
 })
+
+describe('新手简易档 / 半速', () => {
+  it('simple 是列表第一项：未知风格兜底落到新手档，而不是密集的 swing', () => {
+    expect(STYLE_PATTERNS[0].id).toBe('simple')
+    expect(getStylePattern('nope').id).toBe('simple')
+  })
+
+  it('simple 只有正拍、无切分：所有 hit 的 sub 都是 0，swing 关闭', () => {
+    const simple = getStylePattern('simple')
+    expect(simple.swing).toBe(false)
+    for (const h of [...simple.drum, ...simple.bass, ...simple.comp]) {
+      expect(h.sub, `${h.beat} 拍的 hit 落在拍内 ${h.sub}，新手档不该有切分`).toBe(0)
+    }
+  })
+
+  it('simple 贝斯整小节一个根音铺底：只有 1 个 bass hit，时值 16 个 16 分', () => {
+    const simple = getStylePattern('simple')
+    expect(simple.bass).toHaveLength(1)
+    expect(simple.bass[0].tone).toBe('root')
+    expect(simple.bass[0].lengthSubs).toBe(16)
+  })
+
+  it('半速拍长正好翻倍，且非法 BPM 不产生 NaN（否则排程静默失效）', () => {
+    expect(accompanimentBeatDuration(80, false)).toBeCloseTo(60 / 80)
+    expect(accompanimentBeatDuration(80, true)).toBeCloseTo(2 * (60 / 80))
+    expect(Number.isFinite(accompanimentBeatDuration(0, true))).toBe(true)
+    expect(Number.isFinite(accompanimentBeatDuration(NaN, true))).toBe(true)
+  })
+})
+

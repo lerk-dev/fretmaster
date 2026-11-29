@@ -56,6 +56,21 @@ export const JAM_CATEGORIES: readonly { id: 'all' | JamCategory; nameKey: string
 export const JAM_TRACKS: readonly JamTrack[] = [
   // ── 常用循环 ─────────────────────────────────────────────────────────────
   {
+    id: 'beginner-first-loop',
+    title: '新手第一首',
+    titleEn: 'First Loop',
+    focus: '最慢的入门循环：正拍轻鼓 + 根音铺底，先跟住拍子换和弦',
+    level: 1,
+    category: 'pop',
+    degrees: ['I', 'IV', 'I', 'V'],
+    style: 'simple',
+    bpm: 72,
+    key: 'C',
+    mode: 'major',
+    beatsPerMeasure: 4,
+    barsPerChord: 1,
+  },
+  {
     id: 'pop-four-chords',
     title: '四和弦循环',
     titleEn: 'Four Chord Loop',

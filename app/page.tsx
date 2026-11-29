@@ -21,6 +21,7 @@ import { useJamPlayer, JAM_PARTS_DEFAULT, type JamPart, type JamParts } from "@/
 import { useTuner } from "@/hooks/use-tuner"
 import { useAudioInput, type DetectedPitchForMatch } from "@/hooks/use-audio-input"
 import { logger } from "@/lib/logger"
+import { activateOnEnterSpace } from "@/lib/a11y"
 import { SONG_PROGRESSIONS } from "@/lib/page-songs"
 import { transposeSongChords, clampChordIndex, normalizeChordLoop, nextChordIndexInLoop, didChordLoopWrap, type ChordLoopRange } from "@/lib/song-chords"
 import { getChordVoicings, type ChordVoicing } from "@/lib/chord-voicings"
@@ -913,6 +914,8 @@ export default function FretMasterPage() {
   const setAccompanimentEnabled = store.setAccompanimentEnabled
   const setAccompanimentStyle = store.setAccompanimentStyle
   const setAccompanimentVolume = store.setAccompanimentVolume
+  const accompanimentHalfSpeed = metronomeSettings.accompanimentHalfSpeed
+  const setAccompanimentHalfSpeed = store.setAccompanimentHalfSpeed
 
   // 节拍器的**单一**调度器（#14）：由音频时钟 lookahead 排程，并把拍事件广播给可视化。
   // 放在这里（而不是页面下方的效果块里）是为了让声音与画面共用同一个时钟 —— 见 hook 注释。
@@ -934,6 +937,7 @@ export default function FretMasterPage() {
       chord: currentChordForVoicing
         ? { root: currentChordForVoicing.root, type: currentChordForVoicing.type }
         : null,
+      halfSpeed: accompanimentHalfSpeed,
     },
   })
   
@@ -2729,6 +2733,8 @@ export default function FretMasterPage() {
                       onAccompanimentStyleChange={setAccompanimentStyle}
                       accompanimentVolume={metronomeSettings.accompanimentVolume}
                       onAccompanimentVolumeChange={setAccompanimentVolume}
+                      accompanimentHalfSpeed={accompanimentHalfSpeed}
+                      onAccompanimentHalfSpeedChange={setAccompanimentHalfSpeed}
                       shouldVoiceLead={shouldVoiceLead}
                       onShouldVoiceLeadChange={setShouldVoiceLead}
                       shouldRandomizeKeyOnRepeat={shouldRandomizeKeyOnRepeat}
@@ -3128,7 +3134,17 @@ export default function FretMasterPage() {
                         >
                           <ChevronLeft className="h-3.5 w-3.5" />
                         </Button>
-                        <span className="font-mono tabular-nums">
+                        {/* 指法代号「2/2 A型 9品」本身看不懂 —— 点它就打开指板，
+                            琥珀色外环直接标出按弦格子。role=button + 键盘激活（lib/a11y）。 */}
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          title={t('chord_voicing_tap_hint')}
+                          aria-label={`${formatVoicingLabel(activeVoicing)} · ${t('chord_voicing_tap_hint')}`}
+                          className="font-mono tabular-nums cursor-pointer rounded px-1.5 py-0.5 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          onClick={() => setShowChordFretboard(true)}
+                          onKeyDown={activateOnEnterSpace(() => setShowChordFretboard(true))}
+                        >
                           {Math.min(voicingIndex, chordVoicings.length - 1) + 1}/{chordVoicings.length}
                           <span className="text-muted-foreground ml-1.5">{formatVoicingLabel(activeVoicing)}</span>
                         </span>

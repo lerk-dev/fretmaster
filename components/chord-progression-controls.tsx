@@ -63,6 +63,9 @@ interface ChordProgressionControlsProps {
   /** 0..100 */
   accompanimentVolume: number
   onAccompanimentVolumeChange: (v: number) => void
+  /** 半速：伴奏拍长翻倍，咔哒不变 */
+  accompanimentHalfSpeed: boolean
+  onAccompanimentHalfSpeedChange: (v: boolean) => void
   /** 声部连接 */
   shouldVoiceLead: boolean
   onShouldVoiceLeadChange: (v: boolean) => void
@@ -138,6 +141,8 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
   onAccompanimentStyleChange,
   accompanimentVolume,
   onAccompanimentVolumeChange,
+  accompanimentHalfSpeed,
+  onAccompanimentHalfSpeedChange,
   shouldVoiceLead,
   onShouldVoiceLeadChange,
   shouldRandomizeKeyOnRepeat,
@@ -229,6 +234,21 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
         </SelectContent>
       </Select>
     </div>
+    {/* 伴奏开关前移到第一行（新手最容易看到的位置）——之前藏在第 4 行，
+        用户报「伴奏没有声音」其实是没找到开关。 */}
+    <div className="space-y-0.5">
+      <div className="text-2xs text-muted-foreground leading-3">{t('accompaniment')}</div>
+      <div className="flex items-center gap-2 h-8 px-2 bg-primary/10 rounded-md border border-primary/30">
+        <Switch
+          id="accompaniment"
+          checked={accompanimentEnabled}
+          onCheckedChange={onAccompanimentEnabledChange}
+        />
+        <Label htmlFor="accompaniment" className="text-xs font-medium whitespace-nowrap cursor-pointer">
+          {accompanimentEnabled ? t('accompaniment_on_hint') : t('accompaniment_off_hint')}
+        </Label>
+      </div>
+    </div>
   </div>
 
   {/* 第二行：开关选项 + 操作按钮 */}
@@ -239,6 +259,7 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
         <div className="flex items-center gap-1.5">
           <Label className="text-xs text-muted-foreground whitespace-nowrap">{t('progression_repeat')}</Label>
           <Switch
+            id="progressionRepeat"
             checked={progressionRepeat}
             onCheckedChange={onProgressionRepeatChange}
             className="scale-90"
@@ -248,6 +269,7 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
         <div className="flex items-center gap-1.5">
           <Label className={`text-xs whitespace-nowrap ${chordPlayOrder !== 'random' ? 'text-muted-foreground' : 'text-muted-foreground/50'}`}>{t('progression_voice_leading')}</Label>
           <Switch
+            id="shouldVoiceLead"
             checked={shouldVoiceLead}
             onCheckedChange={onShouldVoiceLeadChange}
             disabled={chordPlayOrder === 'random'}
@@ -260,6 +282,7 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
             <div className="flex items-center gap-1.5">
               <Label className="text-xs text-muted-foreground whitespace-nowrap">{t('progression_randomize_key')}</Label>
               <Switch
+                id="shouldRandomizeKeyOnRepeat"
                 checked={shouldRandomizeKeyOnRepeat}
                 onCheckedChange={onShouldRandomizeKeyOnRepeatChange}
                 className="scale-90"
@@ -373,53 +396,52 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
     )}
   </div>
 
-  {/* 第四行：风格伴奏（#5）——鼓 + 贝斯，与节拍器共用时钟 */}
-  <div className="flex items-center gap-2 flex-wrap">
-    <div className="flex items-center gap-1.5">
-      <Label htmlFor="accompaniment" className="text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
-        {t('accompaniment')}
-      </Label>
-      <Switch
-        id="accompaniment"
-        checked={accompanimentEnabled}
-        onCheckedChange={onAccompanimentEnabledChange}
-        className="scale-90"
-      />
+  {/* 第四行：伴奏风格 / 音量 / 半速（开关本身已前移到第一行） */}
+  {accompanimentEnabled && (
+    <div className="flex items-center gap-2 flex-wrap">
+      <Select
+        value={accompanimentStyle}
+        onValueChange={(v) => onAccompanimentStyleChange(v as AccompanimentStyleId)}
+      >
+        <SelectTrigger className="h-8 text-xs w-[104px] px-2" aria-label={t('accompaniment')}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {STYLE_PATTERNS.map((pattern) => (
+            <SelectItem key={pattern.id} value={pattern.id} className="text-xs">
+              {t(pattern.nameKey)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <div className="flex items-center gap-2 w-[132px]">
+        <Label className="text-xs text-muted-foreground whitespace-nowrap">
+          {t('accompaniment_volume')}
+        </Label>
+        <Slider
+          value={[accompanimentVolume]}
+          onValueChange={(v) => onAccompanimentVolumeChange(v[0])}
+          min={0}
+          max={100}
+          step={1}
+          aria-label={t('accompaniment_volume')}
+          className="flex-1"
+        />
+      </div>
+      {/* 半速：新手档默认开，伴奏一拍 = 咔哒两拍，留出换和弦时间 */}
+      <div className="flex items-center gap-1.5">
+        <Switch
+          id="accompaniment-half-speed"
+          checked={accompanimentHalfSpeed}
+          onCheckedChange={onAccompanimentHalfSpeedChange}
+          className="scale-90"
+        />
+        <Label htmlFor="accompaniment-half-speed" className="text-xs text-muted-foreground whitespace-nowrap cursor-pointer">
+          {t('accompaniment_half_speed')}
+        </Label>
+      </div>
     </div>
-    {accompanimentEnabled && (
-      <>
-        <Select
-          value={accompanimentStyle}
-          onValueChange={(v) => onAccompanimentStyleChange(v as AccompanimentStyleId)}
-        >
-          <SelectTrigger className="h-8 text-xs w-[104px] px-2">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {STYLE_PATTERNS.map((pattern) => (
-              <SelectItem key={pattern.id} value={pattern.id} className="text-xs">
-                {t(pattern.nameKey)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <div className="flex items-center gap-2 w-[132px]">
-          <Label className="text-xs text-muted-foreground whitespace-nowrap">
-            {t('accompaniment_volume')}
-          </Label>
-          <Slider
-            value={[accompanimentVolume]}
-            onValueChange={(v) => onAccompanimentVolumeChange(v[0])}
-            min={0}
-            max={100}
-            step={1}
-            aria-label={t('accompaniment_volume')}
-            className="flex-1"
-          />
-        </div>
-      </>
-    )}
-  </div>
+  )}
 
   {/* 第五行：自定义和弦（折叠） */}
   <Accordion type="multiple" defaultValue={[]} className="w-full">

@@ -10,6 +10,7 @@ import {
   bassHitsAtBeat,
   hitOffsetSeconds,
   bassMidiForChord,
+  accompanimentBeatDuration,
   type AccompanimentStyleId,
 } from '@/lib/style-patterns'
 import { scheduleDrumHit, scheduleBassNote } from '@/lib/backing-audio'
@@ -81,6 +82,11 @@ export interface MetronomeSchedulerOptions {
     volume: number
     /** 当前和弦；null = 只出鼓（例如还没选好和弦） */
     chord: { root: string; type: string } | null
+    /**
+     * 半速（新手档）：伴奏拍长翻倍（= 咔哒 2 拍），**只影响伴奏**，咔哒/拍号不变。
+     * 只经 ref 读取（切半速不重建时钟）。缺省 false 保持老行为。
+     */
+    halfSpeed?: boolean
   }
 }
 
@@ -132,9 +138,12 @@ export function useMetronomeScheduler({
   const countInRef = useRef(countIn)
   // 伴奏（#5）：同样只经 ref 读取 —— 切风格/调音量/换和弦不应重启时钟。
   const accEnabledRef = useRef(false)
-  const accStyleRef = useRef<AccompanimentStyleId>('swing')
+  const accStyleRef = useRef<AccompanimentStyleId>('simple')
   const accVolumeRef = useRef(0)
   const accChordRef = useRef<{ root: string; type: string } | null>(null)
+  const accHalfSpeedRef = useRef(false)
+  /** 半速：伴奏拍相位（0..beats-1），每 2 个咔哒拍才推进 1 拍。 */
+  const accStepRef = useRef(0)
   useEffect(() => {
     enabledRef.current = enabled
     soundRef.current = sound
@@ -150,6 +159,7 @@ export function useMetronomeScheduler({
         ? Math.min(100, Math.max(0, accompaniment.volume))
         : 0
       accChordRef.current = accompaniment.chord
+      accHalfSpeedRef.current = !!accompaniment.halfSpeed
     }
   })
 
@@ -229,12 +239,14 @@ export function useMetronomeScheduler({
 
     /**
      * 把某一拍的鼓/贝斯点排进音频线程（#5）。
-     * `when` 是该**拍点**的时刻，拍内 16 分位置在此之上加偏移（含 swing 的 2:1 位移）。
+     * `when` 是该**伴奏拍点**的时刻，拍内 16 分位置在此之上加偏移（含 swing 的 2:1 位移）。
+     * 半速只把伴奏拍长翻倍 —— 咔哒仍按原 BPM；拍内偏移与贝斯音长都跟着翻倍，
+     * 所以整条 groove 慢一倍且与咔哒整数拍对齐（不会错拍）。
      */
     const scheduleAccompanimentBeat = (ctx: AudioContext, when: number, beatInMeasure: number) => {
       const style = getStylePattern(accStyleRef.current)
       const chord = accChordRef.current
-      const beatDuration = 60 / bpmRef.current
+      const beatDuration = accompanimentBeatDuration(bpmRef.current, accHalfSpeedRef.current)
       const master = accVolumeRef.current / 100
       try {
         for (const hit of drumHitsAtBeat(style, beatInMeasure)) {
@@ -290,8 +302,17 @@ export function useMetronomeScheduler({
         }
         // 风格伴奏（#5）：把这一拍的鼓/贝斯点排进音频线程。
         // 预备拍期间不排 —— 数拍时应该只有咔哒，不该有律动。
+        //
+        // 半速：伴奏自有一个拍相位 `accStepRef`，每 2 个咔哒拍才推进一次；
+        // 只在推进的那一拍排程（排进去的 groove 时长 = 2 个咔哒拍，占满两拍不重叠）。
+        // 嗒哒拍号仍是 `index`（重音/可视化照常），伴奏拍号才是 `accStepRef.current`。
         if (ctx && !isCountIn && accEnabledRef.current && accVolumeRef.current > 0) {
-          scheduleAccompanimentBeat(ctx, when, index)
+          const half = accHalfSpeedRef.current
+          const advance = !half || index % 2 === 0
+          if (advance) {
+            scheduleAccompanimentBeat(ctx, when, accStepRef.current)
+            accStepRef.current = (accStepRef.current + 1) % beatsRef.current
+          }
         }
         // 视听一致：把拍事件挂在**音频时刻**上换算成 setTimeout 延迟。
         const delayMs = Math.max(0, (when - now()) * 1000)
@@ -326,6 +347,7 @@ export function useMetronomeScheduler({
 
     // 起拍：从**重音拍**开始（每次开始练习都重新数 1），并留一点启动余量。
     beatInMeasureRef.current = 0
+    accStepRef.current = 0
     remainingCountInRef.current = countInRef.current ? beatsRef.current : 0
     nextBeatTimeRef.current = now() + START_LEAD_SEC
 
