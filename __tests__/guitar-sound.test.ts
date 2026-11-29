@@ -16,6 +16,7 @@ import {
   ensureGuitarSamples,
   getGuitarSamples,
   playGuitarPluck,
+  scheduleGuitarChord,
   __resetGuitarSamplesForTest,
 } from '@/lib/guitar-sound'
 import { FakeAudioContext } from './helpers/fake-audio-context'
@@ -213,6 +214,79 @@ describe('playGuitarPluck：正确音 / 闷音 / 未就绪', () => {
     playGuitarPluck(ctx, { midi: 67 })   // G4，距 E4 三个半音
     expect(ctx.bufferSources[0].playbackRate.value).toBe(1)
     expect(ctx.bufferSources[1].playbackRate.value).toBeCloseTo(Math.pow(2, 3 / 12), 6)
+  })
+})
+
+describe('scheduleGuitarChord：Jam comping 的采样排程', () => {  beforeEach(() => {
+    FakeAudioContext.reset()
+  })
+
+  it('采样未就绪 ⇒ 返回 false 且不创建任何节点（调用方退回合成音）', () => {
+    const ctx = ctxOf()
+    __resetGuitarSamplesForTest(ctx)
+    expect(scheduleGuitarChord(ctx, 5, [48, 52, 55], 0.5, 0.6, 1)).toBe(false)
+    expect(ctx.bufferSources).toHaveLength(0)
+  })
+
+  it('每个和弦音一个采样，按 when 起并逐音错开（模拟扫弦，不能同时按下）', async () => {
+    const ctx = ctxOf()
+    __resetGuitarSamplesForTest(ctx)
+    stubFetchOk()
+    await ensureGuitarSamples(ctx)
+
+    expect(scheduleGuitarChord(ctx, 5, [48, 52, 55], 0.5, 0.6, 1)).toBe(true)
+    expect(ctx.bufferSources).toHaveLength(3)
+    const starts = ctx.bufferSources.map((s) => s.start.mock.calls[0][0] as number)
+    expect(starts[0]).toBeCloseTo(5, 6)
+    expect(starts[1]).toBeCloseTo(5.012, 6)
+    expect(starts[2]).toBeCloseTo(5.024, 6)
+    // 音高不同 ⇒ 变调速率不同（同一个采样就听不出和弦了）
+    const rates = ctx.bufferSources.map((s) => s.playbackRate.value)
+    expect(new Set(rates).size).toBeGreaterThan(1)
+  })
+
+  it('同采样率的第二个 ctx 直接复用已解码采样（不再解码 / 不再请求）', async () => {
+    const a = ctxOf()
+    __resetGuitarSamplesForTest(a)
+    stubFetchOk()
+    await ensureGuitarSamples(a)
+
+    const b = ctxOf()
+    await ensureGuitarSamples(b)
+    expect(getGuitarSamples(b)?.size).toBe(GUITAR_SAMPLES.length)
+    expect(b.decodeAudioData, 'Jam 每次播放都会新建 ctx，不能让开头几拍还在加载').not.toHaveBeenCalled()
+  })
+
+  it('贝斯降调：C2 落到最近的 E2 采样并降速（采样当贝斯用）', () => {
+    // 采样最低是 E2(40)，C2(36) 只能降 4 个半音 ⇒ rate ≈ 2^(-4/12)
+    const { file, rate } = pickGuitarSample(36)
+    expect(file).toBe('steel_E2.wav')
+    expect(rate).toBeCloseTo(Math.pow(2, -4 / 12), 5)
+  })
+
+  it('up-stroke：音序反向、错开更短（8ms），仍按 when 起', async () => {
+    const ctx = ctxOf()
+    __resetGuitarSamplesForTest(ctx)
+    stubFetchOk()
+    await ensureGuitarSamples(ctx)
+
+    expect(scheduleGuitarChord(ctx, 5, [48, 52, 55], 0.5, 0.6, 1, { direction: 'up' })).toBe(true)
+    const starts = ctx.bufferSources.map((s) => s.start.mock.calls[0][0] as number)
+    expect(starts[0]).toBeCloseTo(5, 6)
+    expect(starts[1] - starts[0]).toBeCloseTo(0.008, 6)
+    // 反向：上扫从最高音起，变调速率应大于最后一个音
+    const rates = ctx.bufferSources.map((s) => s.playbackRate.value)
+    expect(rates[0]).toBeGreaterThan(rates[rates.length - 1])
+  })
+
+  it('零音量 / 空和弦 ⇒ false（不排程）', async () => {
+    const ctx = ctxOf()
+    __resetGuitarSamplesForTest(ctx)
+    stubFetchOk()
+    await ensureGuitarSamples(ctx)
+    expect(scheduleGuitarChord(ctx, 0, [48, 52, 55], 0.5, 0, 1)).toBe(false)
+    expect(scheduleGuitarChord(ctx, 0, [], 0.5, 0.6, 1)).toBe(false)
+    expect(ctx.bufferSources).toHaveLength(0)
   })
 })
 

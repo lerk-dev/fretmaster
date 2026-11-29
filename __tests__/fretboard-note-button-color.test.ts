@@ -35,7 +35,7 @@ const STRING_COUNT = 6
  *
  * ⚠️ 只分「上色 / 不上色」两档，因为**不上色有两种长相**、且都是合法落点：
  *   · `hover:bg-muted(/50)` —— 普通兜底；
- *   · `opacity-20 cursor-not-allowed hover:bg-transparent` —— 限制品区把区外压暗
+ *   · `fret-cell--zone-out cursor-not-allowed hover:bg-transparent` —— 限制品区把区外压暗
  *     （配色层是**无条件**压的，连 role=none 的格子也压；真相源的 muted 只标记题目内的格子。
  *     两者视觉结果都是「不亮」，所以这里不把品区差异当作分叉 —— 它是独立的视觉口径。）
  *   · `opacity-30 hover:bg-muted/50` —— 一弦三音把位外压暗。
@@ -213,7 +213,7 @@ describe('③ 优先级：反馈与品区压过门禁', () => {
       fretZoneSize: 3, // 品区 = 3..5
     })
     // 6 弦 8 品 = C（根音）但在品区外 ⇒ 压暗
-    expect(colorAt(c, 5, 8)).toBe('opacity-20 cursor-not-allowed hover:bg-transparent')
+    expect(colorAt(c, 5, 8)).toBe('fret-cell--zone-out cursor-not-allowed hover:bg-transparent')
     // 6 弦 3 品 = G（C 和弦的 5 音）且在品区内 ⇒ 照常上色
     expect(isLit(colorAt(c, 5, 3))).toBe(true)
   })

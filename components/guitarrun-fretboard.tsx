@@ -92,6 +92,8 @@ export const ROLE_CLASS: Record<FretCellRole, string> = {
   preview: 'gr-cell--next',
   previewRoot: 'gr-cell--next-root',
   previewStart: 'gr-cell--next-start',
+  color: 'gr-cell--color',
+  passing: 'gr-cell--passing',
 }
 
 /** 语义角色 → MyFretboardTrainer 皮肤的 data-role（颜色在 app/globals.css 的 `.ft-` 块里） */
@@ -106,6 +108,8 @@ export const TRAINER_ROLE: Record<FretCellRole, string> = {
   preview: 'preview',
   previewRoot: 'preview-root',
   previewStart: 'preview-start',
+  color: 'color',
+  passing: 'passing',
 }
 
 /**
@@ -256,6 +260,7 @@ export const GuitarRunFretboard = memo(function GuitarRunFretboard({
     for (let stringIndex = 0; stringIndex < rows.length; stringIndex++) {
       for (let fret = 0; fret < rows[stringIndex].length; fret++) {
         const { role, degree, showText, note } = rows[stringIndex][fret]
+        const { zoneState } = rows[stringIndex][fret]
         const key = `${stringIndex}-${fret}`
         const isSingleNoteCell = !!singleNoteTarget && role === 'target'
         /** 精确提示：这一格就是「现在要弹的位置」 */
@@ -289,6 +294,8 @@ export const GuitarRunFretboard = memo(function GuitarRunFretboard({
             : undefined,
           // 和弦指法（#4）：3D 皮肤也要标出来
           voicing: voicingFrets?.[stringIndex] === fret,
+          // 把位限制：范围内/外（3D 皮肤整格压暗 / 加淡色底）
+          zoneState,
         })
       }
     }
@@ -327,6 +334,7 @@ export const GuitarRunFretboard = memo(function GuitarRunFretboard({
               const cells = []
               for (let fret = 0; fret <= fretCount; fret++) {
                 const { role, degree, showText, note } = stringRow[fret]
+                const { zoneState } = stringRow[fret]
                 const isOpen = fret === 0
                 const isMarker = !isOpen && FRET_MARKERS.includes(fret) && stringIndex === STRING_COUNT - 1
                 const text = degree ? formatDegree(degree) : formatNoteByAccidentalSetting(note)
@@ -360,6 +368,10 @@ export const GuitarRunFretboard = memo(function GuitarRunFretboard({
                       isOpen && 'gr-cell--open',
                       !isStringEnabled && 'gr-cell--disabled',
                       ROLE_CLASS[isHiddenCell ? 'none' : role],
+                      // 把位限制：整片范围内/外上色（不能只靠 role === 'muted' ——
+                      // 题目外的格子本来就没有 role，圆点皮肤上会一点区别都看不出来）
+                      zoneState === 'out' && 'gr-cell--zone-out',
+                      zoneState === 'in' && 'gr-cell--zone-in',
                       // 当前位置提示：和「已找到」同为目标角色，光靠实心圆分不出来，
                       // 再加一层呼吸光环（样式见 app/globals.css 的 .gr-cell--prompt）
                       isPromptCell && 'gr-cell--prompt',
@@ -371,6 +383,7 @@ export const GuitarRunFretboard = memo(function GuitarRunFretboard({
                     data-fret={fret}
                     data-position={`${stringIndex}-${fret}`}
                     data-role={isHiddenCell ? 'none' : role}
+                    data-zone={zoneState === 'off' ? undefined : zoneState}
                     data-marker={isMarker ? '1' : undefined}
                     data-voicing={voicingFrets?.[stringIndex] === fret ? '1' : undefined}
                     style={{ ['--gr-string-w' as string]: `${stringLineWidth(stringIndex)}px` }}

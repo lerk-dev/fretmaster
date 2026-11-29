@@ -71,6 +71,15 @@ export const GUITAR_SOUND_DIR = 'sounds/guitar/'
 const loadedByCtx = new WeakMap<BaseAudioContext, Map<string, AudioBuffer>>()
 /** 加载中的 promise：并发调用只发一轮请求。 */
 const loadingByCtx = new WeakMap<BaseAudioContext, Promise<void>>()
+/**
+ * 解码后的采样按**采样率**缓存。
+ *
+ * 🚨 Jam 每次播放都会新建 AudioContext（暂停即 close，见 `use-jam-player`），
+ * 只按 ctx 缓存的话每按一次播放都要重新 fetch + decode 8 个文件，
+ * 开头几拍还会来不及换成采样音 —— 听感就是「前两小节又变回 MIDI」。
+ * 采样率相同的 ctx 之间可以直接复用 AudioBuffer。
+ */
+const buffersByRate = new Map<number, Map<string, AudioBuffer>>()
 let warnedFailure = false
 
 /**
@@ -136,6 +145,12 @@ export function ensureGuitarSamples(ctx: BaseAudioContext): Promise<void> {
   if (done) return done
 
   const run = (async () => {
+    // 同采样率的 ctx 已经解码过 ⇒ 直接复用，一次都不请求
+    const cached = buffersByRate.get(ctx.sampleRate)
+    if (cached && cached.size === GUITAR_SAMPLES.length) {
+      loadedByCtx.set(ctx, new Map(cached))
+      return
+    }
     const map = new Map<string, AudioBuffer>()
     const base = typeof document !== 'undefined' ? document.baseURI : 'http://localhost/'
     await Promise.all(
@@ -149,6 +164,7 @@ export function ensureGuitarSamples(ctx: BaseAudioContext): Promise<void> {
       })
     )
     loadedByCtx.set(ctx, map)
+    buffersByRate.set(ctx.sampleRate, map)
   })().catch((e) => {
     loadedByCtx.set(ctx, new Map())
     if (!warnedFailure) {
@@ -229,6 +245,88 @@ export function __resetGuitarSamplesForTest(ctx?: BaseAudioContext): void {
   if (ctx) {
     loadedByCtx.delete(ctx)
     loadingByCtx.delete(ctx)
+    buffersByRate.delete(ctx.sampleRate)
   }
   warnedFailure = false
+}
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0))
+
+/**
+ * 按**音频时钟时刻**排一组和弦音（采样版），供 Jam 的 comping 使用。
+ *
+ * 与 `playGuitarPluck` 的区别：
+ *  · 用传入的 `when` 排程（配合 lookahead，逐拍不会漂）；
+ *  · 一组音按 `strumSec` 依次错开 —— 同时按下是最典型的「MIDI 味」，
+ *    扫弦的时间差哪怕只有 10ms，听感也会立刻像「手扫的」；
+ *  · 采样没加载好 / 该 ctx 上加载失败时返回 false，调用方退回合成音（绝不静音）。
+ *
+ * @returns 是否排程成功（false = 采样不可用）
+ */
+export interface GuitarStrumOptions {
+  /** 扫弦方向：up = 反向扫、更轻更快、音色更暗 */
+  direction?: 'down' | 'up'
+  /** 相邻弦的时间差（秒）；缺省 down 12ms / up 8ms */
+  strumSec?: number
+}
+
+export function scheduleGuitarChord(
+  ctx: BaseAudioContext,
+  when: number,
+  midis: readonly number[],
+  durationSec: number,
+  velocity: number,
+  masterGain: number,
+  options: GuitarStrumOptions = {},
+  destination: AudioNode = ctx.destination
+): boolean {
+  const buffers = getGuitarSamples(ctx)
+  if (!buffers) return false
+  const direction = options.direction ?? 'down'
+  const strumSec = options.strumSec ?? (direction === 'up' ? 0.008 : 0.012)
+  // 上扫：从高音弦扫回低音弦，力度更轻（真实扫弦的 up-stroke 就是弱拍）
+  const notes = (direction === 'up' ? [...midis].reverse() : midis).filter((m) =>
+    Number.isFinite(m)
+  )
+  const level = clamp01(velocity) * clamp01(masterGain)
+  if (notes.length === 0 || level <= 0) return false
+
+  try {
+    // 采样峰值已归一化到 −3dBFS，再按音数分摊（4 个音不会比 1 个音响 4 倍）
+    // 上扫再降一档音量、并过一道低通（真实上扫的弦振更弱、高频更少）
+    const peak = (level * 1.05 * (direction === 'up' ? 0.78 : 1)) / Math.sqrt(notes.length)
+    const filter = direction === 'up' ? ctx.createBiquadFilter() : null
+    if (filter) {
+      filter.type = 'lowpass'
+      filter.frequency.setValueAtTime(3200, when)
+      filter.connect(destination)
+    }
+    notes.forEach((midi, index) => {
+      const { file, rate } = pickGuitarSample(midi)
+      const buffer = buffers.get(file)
+      if (!buffer) return
+      const start = when + index * strumSec
+      // 采样自带自然衰减：时值取「请求时值」与「采样自然长度」的较小值
+      const natural = buffer.duration / Math.max(rate, 0.01)
+      const release = Math.max(0.12, Math.min(durationSec, natural))
+
+      const source = ctx.createBufferSource()
+      source.buffer = buffer
+      source.playbackRate.value = rate
+      const gain = ctx.createGain()
+      // 每根弦力度略有差异（交替 1 / 0.92）：完全一致又会回到「MIDI 味」
+      const stringPeak = peak * (index % 2 === 0 ? 1 : 0.92)
+      gain.gain.setValueAtTime(0.0001, start)
+      gain.gain.linearRampToValueAtTime(stringPeak, start + 0.006)
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + release)
+      source.connect(gain)
+      gain.connect(filter ?? destination)
+      source.start(start)
+      source.stop(start + release + 0.02)
+    })
+    return true
+  } catch (e) {
+    logger.debug('排程吉他和弦采样失败，退回合成音：', e)
+    return false
+  }
 }

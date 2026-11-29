@@ -243,6 +243,7 @@ export interface PracticeSettings {
   fretZoneEnabled: boolean  // 5品区限制开关
   fretZoneStart: number  // 5品区起点品数（0-based）
   fretZoneSize: number  // 5品区宽度（默认5）
+  fretZoneRandom: boolean  // 每题随机把位：每道新题在允许范围内随机挑一个同宽度的把位窗口
   octaveShiftEnabled: boolean  // 八度切换开关
   octaveShiftMode: 'up' | 'down' | 'random'  // 八度方向
   weaknessWeightedEnabled: boolean  // 弱点加权出题开关
@@ -521,6 +522,7 @@ export interface AppActions {
   setFretZoneEnabled: (enabled: boolean) => void
   setFretZoneStart: (start: number) => void
   setFretZoneSize: (size: number) => void
+  setFretZoneRandom: (random: boolean) => void
   setOctaveShiftEnabled: (enabled: boolean) => void
   setOctaveShiftMode: (mode: 'up' | 'down' | 'random') => void
   setWeaknessWeightedEnabled: (enabled: boolean) => void
@@ -715,6 +717,7 @@ const initialState: AppState = {
     fretZoneEnabled: false,
     fretZoneStart: 0,
     fretZoneSize: 5,
+    fretZoneRandom: false,
     octaveShiftEnabled: false,
     octaveShiftMode: 'random',
     weaknessWeightedEnabled: false,
@@ -961,6 +964,35 @@ export function migratePersistedState(persistedState: any, version: number): any
   }
 }
 
+/**
+ * 持久化恢复时的合并（zustand persist 的 `merge`）。
+ *
+ * 🚨 默认的合并是**顶层浅合并**：blob 里的 `metronome` 会整体替换默认对象。
+ * 老存档（version 已是最新、但保存于新字段出现之前）没有 `accompanimentVolume`，
+ * 合并后它就是 `undefined` ⇒ 伴奏/ Jam 把非有限值按 0 处理 ⇒ **界面进度正常、完全没声音**。
+ * `migrate` 只在 version 变化时调用，救不了「同版本老存档」，所以必须在这里补默认值。
+ */
+export function mergePersistedState<S extends { metronome: MetronomeSettings }>(
+  persistedState: unknown,
+  currentState: S
+): S {
+  if (!persistedState || typeof persistedState !== 'object') return currentState
+  const persisted = persistedState as Partial<S>
+  const metronome: MetronomeSettings = {
+    ...currentState.metronome,
+    ...(persisted.metronome as Partial<MetronomeSettings> | undefined),
+  }
+  metronome.bpm = clampMetronomeBpm(metronome.bpm)
+  metronome.beatsPerMeasure = clampMetronomeBeats(metronome.beatsPerMeasure)
+  metronome.volume = clampMetronomeVolume(metronome.volume)
+  // 老存档没有该字段 ⇒ 补默认 60（而不是 undefined → 静音）
+  metronome.accompanimentVolume = clampAccompanimentVolume(metronome.accompanimentVolume)
+  if (!isAccompanimentStyleId(metronome.accompanimentStyle)) {
+    metronome.accompanimentStyle = ACCOMPANIMENT_STYLE_DEFAULT
+  }
+  return { ...currentState, ...persisted, metronome }
+}
+
 export const storePartialize = (state: AppState) => ({
   displayScale: state.displayScale,
   audio: state.audio,
@@ -1064,6 +1096,7 @@ export const useAppStore = create<AppState & AppActions>()(
       setFretZoneSize: (size) => set((state) => ({
         practice: { ...state.practice, fretZoneSize: Math.max(2, Math.min(state.practice.fretCount, size)) }
       })),
+      setFretZoneRandom: (random) => set((state) => ({ practice: { ...state.practice, fretZoneRandom: random } })),
       setOctaveShiftEnabled: (enabled) => set((state) => ({ practice: { ...state.practice, octaveShiftEnabled: enabled } })),
       setOctaveShiftMode: (mode) => set((state) => ({ practice: { ...state.practice, octaveShiftMode: mode } })),
       setWeaknessWeightedEnabled: (enabled) => set((state) => ({ practice: { ...state.practice, weaknessWeightedEnabled: enabled } })),
@@ -1209,6 +1242,7 @@ export const useAppStore = create<AppState & AppActions>()(
       storage: createJSONStorage(() => debounceStorage(localStorage)),
       partialize: (state) => storePartialize(state),
       migrate: migratePersistedState,
+      merge: (persisted, current) => mergePersistedState(persisted, current),
     }
   )
 )

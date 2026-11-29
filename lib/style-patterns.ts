@@ -16,7 +16,16 @@ import { CHORD_TYPES } from '@/lib/page-theory-data'
 import { getNoteIndex, normalizeChordType } from '@/lib/page-theory-functions'
 
 /** 可选风格。新增风格 = 在 `STYLE_PATTERNS` 里加一项 + 补 i18n，不需要改排程代码。 */
-export const ACCOMPANIMENT_STYLE_IDS = ['swing', 'bossa', 'rock'] as const
+export const ACCOMPANIMENT_STYLE_IDS = [
+  'swing',
+  'bossa',
+  'rock',
+  'jazz_waltz',
+  'blues',
+  'latin',
+  'funk',
+  'reggae',
+] as const
 export type AccompanimentStyleId = (typeof ACCOMPANIMENT_STYLE_IDS)[number]
 
 export function isAccompanimentStyleId(value: unknown): value is AccompanimentStyleId {
@@ -48,6 +57,20 @@ export interface BassHit {
   lengthSubs: number
 }
 
+/** 扫弦方向：吉他 comping 的 up-stroke 更轻、更快、音色更暗 */
+export type CompDirection = 'down' | 'up'
+
+/** 和弦铺底（comping）的一个 hit：只描述**节奏**，具体音高由当前和弦算（`chordMidiNotes`）。 */
+export interface CompHit {
+  beat: number
+  sub: number
+  velocity: number
+  /** 时值（以 16 分为单位） */
+  lengthSubs: number
+  /** 扫弦方向，缺省 = down（下扫） */
+  direction?: CompDirection
+}
+
 export interface StylePattern {
   id: AccompanimentStyleId
   /** i18n key（风格名） */
@@ -56,6 +79,11 @@ export interface StylePattern {
   swing: boolean
   drum: DrumHit[]
   bass: BassHit[]
+  /**
+   * 和弦铺底。缺了它伴奏只剩鼓 + 低音单音，听感「非常单薄」（用户实际反馈）。
+   * 每小节 1–3 个长音即可，和声由整组和弦音一起响出来。
+   */
+  comp: CompHit[]
 }
 
 /**
@@ -88,6 +116,13 @@ export const STYLE_PATTERNS: readonly StylePattern[] = [
       { beat: 2, sub: 0, tone: 'third', octave: 0, velocity: 0.75, lengthSubs: 4 },
       { beat: 3, sub: 2, tone: 'fifth', octave: 0, velocity: 0.6, lengthSubs: 2 },
     ],
+    // 爵士 comp：1 拍长音 + 2& 与 3& 的短促切分
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.62, lengthSubs: 5 },
+      { beat: 1, sub: 2, velocity: 0.5, lengthSubs: 3, direction: 'up' },
+      { beat: 2, sub: 2, velocity: 0.55, lengthSubs: 3, direction: 'up' },
+      { beat: 3, sub: 2, velocity: 0.45, lengthSubs: 2, direction: 'up' },
+    ],
   },
   {
     id: 'bossa',
@@ -112,6 +147,13 @@ export const STYLE_PATTERNS: readonly StylePattern[] = [
       { beat: 1, sub: 2, tone: 'fifth', octave: 0, velocity: 0.65, lengthSubs: 2 },
       { beat: 2, sub: 0, tone: 'root', octave: 0, velocity: 0.75, lengthSubs: 4 },
       { beat: 3, sub: 2, tone: 'root', octave: 1, velocity: 0.6, lengthSubs: 2 },
+    ],
+    // bossa comp：每拍切一刀，2& / 4& 是弱切（尼龙弦扫弦那种「恰、恰」）
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.55, lengthSubs: 4 },
+      { beat: 1, sub: 2, velocity: 0.4, lengthSubs: 2, direction: 'up' },
+      { beat: 2, sub: 0, velocity: 0.5, lengthSubs: 4 },
+      { beat: 3, sub: 2, velocity: 0.4, lengthSubs: 2, direction: 'up' },
     ],
   },
   {
@@ -139,6 +181,164 @@ export const STYLE_PATTERNS: readonly StylePattern[] = [
       { beat: 2, sub: 0, tone: 'fifth', octave: 0, velocity: 0.8, lengthSubs: 4 },
       { beat: 3, sub: 2, tone: 'fifth', octave: 0, velocity: 0.6, lengthSubs: 2 },
     ],
+    // rock comp：1、3 拍各一个长音（像失真和弦被闷住后放开），2& / 4& 加一拍后半的推
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.6, lengthSubs: 5 },
+      { beat: 1, sub: 2, velocity: 0.42, lengthSubs: 2, direction: 'up' },
+      { beat: 2, sub: 0, velocity: 0.58, lengthSubs: 5 },
+      { beat: 3, sub: 2, velocity: 0.42, lengthSubs: 2, direction: 'up' },
+    ],
+  },
+  {
+    id: 'jazz_waltz',
+    nameKey: 'style_jazz_waltz',
+    // 3/4：只用到 beat 0..2；保留三连音感（sub 2 推迟到 2/3）
+    swing: true,
+    drum: [
+      { beat: 0, sub: 0, instrument: 'ride', velocity: 0.78 },
+      { beat: 1, sub: 2, instrument: 'ride', velocity: 0.42 },
+      { beat: 2, sub: 0, instrument: 'ride', velocity: 0.66 },
+      { beat: 1, sub: 0, instrument: 'hat', velocity: 0.24 },
+      { beat: 2, sub: 0, instrument: 'hat', velocity: 0.24 },
+      { beat: 0, sub: 0, instrument: 'kick', velocity: 0.2 },
+    ],
+    bass: [
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.82, lengthSubs: 4 },
+      { beat: 1, sub: 0, tone: 'fifth', octave: 0, velocity: 0.68, lengthSubs: 4 },
+      { beat: 2, sub: 0, tone: 'third', octave: 0, velocity: 0.72, lengthSubs: 4 },
+    ],
+    // 华尔兹 comp：1、3 拍（「嘭-恰-恰」里的两个「恰」）
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.55, lengthSubs: 4 },
+      { beat: 2, sub: 0, velocity: 0.45, lengthSubs: 4 },
+    ],
+  },
+  {
+    id: 'blues',
+    nameKey: 'style_blues',
+    // shuffle：摇摆位移把「直八分」变成三连音感，这就是 blues shuffle 的全部秘密
+    swing: true,
+    drum: [
+      { beat: 0, sub: 0, instrument: 'kick', velocity: 0.72 },
+      { beat: 2, sub: 0, instrument: 'kick', velocity: 0.62 },
+      { beat: 1, sub: 0, instrument: 'snare', velocity: 0.62 },
+      { beat: 3, sub: 0, instrument: 'snare', velocity: 0.62 },
+      { beat: 0, sub: 0, instrument: 'hat', velocity: 0.3 },
+      { beat: 0, sub: 2, instrument: 'hat', velocity: 0.18 },
+      { beat: 1, sub: 0, instrument: 'hat', velocity: 0.26 },
+      { beat: 1, sub: 2, instrument: 'hat', velocity: 0.16 },
+      { beat: 2, sub: 0, instrument: 'hat', velocity: 0.3 },
+      { beat: 2, sub: 2, instrument: 'hat', velocity: 0.18 },
+      { beat: 3, sub: 0, instrument: 'hat', velocity: 0.26 },
+      { beat: 3, sub: 2, instrument: 'hat', velocity: 0.16 },
+    ],
+    bass: [
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.85, lengthSubs: 4 },
+      { beat: 1, sub: 0, tone: 'fifth', octave: 0, velocity: 0.7, lengthSubs: 4 },
+      { beat: 2, sub: 0, tone: 'root', octave: 0, velocity: 0.8, lengthSubs: 4 },
+      { beat: 3, sub: 2, tone: 'fifth', octave: 0, velocity: 0.62, lengthSubs: 2 },
+    ],
+    // shuffle comp：正拍切 + 后半拍轻推（后者是 up-stroke）
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.55, lengthSubs: 3 },
+      { beat: 1, sub: 2, velocity: 0.42, lengthSubs: 2, direction: 'up' },
+      { beat: 2, sub: 0, velocity: 0.52, lengthSubs: 3 },
+      { beat: 3, sub: 2, velocity: 0.4, lengthSubs: 2, direction: 'up' },
+    ],
+  },
+  {
+    id: 'latin',
+    nameKey: 'style_latin',
+    swing: false,
+    drum: [
+      // 3-2 son clave 的近似（只有 kick/snare/hat/ride 四种音色，用边击 + ride 拼）
+      { beat: 0, sub: 2, instrument: 'snare', velocity: 0.3 },
+      { beat: 1, sub: 0, instrument: 'snare', velocity: 0.34 },
+      { beat: 2, sub: 0, instrument: 'ride', velocity: 0.3 },
+      { beat: 3, sub: 0, instrument: 'snare', velocity: 0.28 },
+      { beat: 0, sub: 0, instrument: 'kick', velocity: 0.55 },
+      { beat: 2, sub: 2, instrument: 'kick', velocity: 0.5 },
+      { beat: 0, sub: 0, instrument: 'hat', velocity: 0.2 },
+      { beat: 0, sub: 2, instrument: 'hat', velocity: 0.14 },
+      { beat: 1, sub: 0, instrument: 'hat', velocity: 0.18 },
+      { beat: 1, sub: 2, instrument: 'hat', velocity: 0.14 },
+      { beat: 2, sub: 0, instrument: 'hat', velocity: 0.2 },
+      { beat: 2, sub: 2, instrument: 'hat', velocity: 0.14 },
+      { beat: 3, sub: 0, instrument: 'hat', velocity: 0.18 },
+      { beat: 3, sub: 2, instrument: 'hat', velocity: 0.14 },
+    ],
+    bass: [
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.8, lengthSubs: 3 },
+      { beat: 1, sub: 2, tone: 'fifth', octave: 0, velocity: 0.62, lengthSubs: 2 },
+      { beat: 2, sub: 0, tone: 'root', octave: 0, velocity: 0.75, lengthSubs: 3 },
+      { beat: 3, sub: 2, tone: 'root', octave: 1, velocity: 0.55, lengthSubs: 2 },
+    ],
+    // 拉丁 comp：切分 + 反拍（后半拍一律 up-stroke）
+    comp: [
+      { beat: 0, sub: 0, velocity: 0.5, lengthSubs: 3 },
+      { beat: 1, sub: 2, velocity: 0.42, lengthSubs: 2, direction: 'up' },
+      { beat: 2, sub: 2, velocity: 0.45, lengthSubs: 2, direction: 'up' },
+      { beat: 3, sub: 0, velocity: 0.42, lengthSubs: 3 },
+    ],
+  },
+  {
+    // Funk（#6 即兴练习新增）：16 分切分，底鼓避开正拍，扫弦短促。
+    id: 'funk',
+    nameKey: 'style_funk',
+    swing: false,
+    drum: [
+      { beat: 0, sub: 0, instrument: 'kick', velocity: 0.78 },
+      { beat: 1, sub: 2, instrument: 'kick', velocity: 0.62 },
+      { beat: 2, sub: 0, instrument: 'kick', velocity: 0.74 },
+      { beat: 3, sub: 2, instrument: 'kick', velocity: 0.6 },
+      { beat: 1, sub: 0, instrument: 'snare', velocity: 0.82 },
+      { beat: 3, sub: 0, instrument: 'snare', velocity: 0.85 },
+      { beat: 0, sub: 2, instrument: 'hat', velocity: 0.22 },
+      { beat: 1, sub: 2, instrument: 'hat', velocity: 0.18 },
+      { beat: 2, sub: 2, instrument: 'hat', velocity: 0.22 },
+      { beat: 3, sub: 2, instrument: 'hat', velocity: 0.18 },
+    ],
+    bass: [
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.85, lengthSubs: 2 },
+      { beat: 0, sub: 2, tone: 'root', octave: 0, velocity: 0.6, lengthSubs: 1 },
+      { beat: 1, sub: 2, tone: 'fifth', octave: 0, velocity: 0.7, lengthSubs: 2 },
+      { beat: 2, sub: 0, tone: 'root', octave: 0, velocity: 0.8, lengthSubs: 2 },
+      { beat: 3, sub: 0, tone: 'seventh', octave: 0, velocity: 0.65, lengthSubs: 2 },
+    ],
+    // 短促切分：正拍轻、后半拍重，正是 funk 吉他「chank」的骨架
+    comp: [
+      { beat: 0, sub: 2, velocity: 0.58, lengthSubs: 1, direction: 'up' },
+      { beat: 1, sub: 0, velocity: 0.46, lengthSubs: 1 },
+      { beat: 2, sub: 2, velocity: 0.58, lengthSubs: 1, direction: 'up' },
+      { beat: 3, sub: 0, velocity: 0.46, lengthSubs: 1 },
+    ],
+  },
+  {
+    // Reggae（#6 即兴练习新增）：one-drop —— 重音落在 2、4 拍，comp 全走反拍。
+    id: 'reggae',
+    nameKey: 'style_reggae',
+    swing: false,
+    drum: [
+      { beat: 1, sub: 0, instrument: 'kick', velocity: 0.8 },
+      { beat: 3, sub: 0, instrument: 'kick', velocity: 0.8 },
+      { beat: 1, sub: 0, instrument: 'snare', velocity: 0.6 },
+      { beat: 3, sub: 0, instrument: 'snare', velocity: 0.62 },
+      { beat: 0, sub: 2, instrument: 'hat', velocity: 0.2 },
+      { beat: 1, sub: 2, instrument: 'hat', velocity: 0.18 },
+      { beat: 2, sub: 2, instrument: 'hat', velocity: 0.2 },
+      { beat: 3, sub: 2, instrument: 'hat', velocity: 0.18 },
+    ],
+    bass: [
+      { beat: 0, sub: 0, tone: 'root', octave: 0, velocity: 0.82, lengthSubs: 4 },
+      { beat: 2, sub: 0, tone: 'fifth', octave: 0, velocity: 0.74, lengthSubs: 4 },
+    ],
+    // 反拍（skank）：每个后半拍一次上扫，是 reggae 最标志性的吉他声部
+    comp: [
+      { beat: 0, sub: 2, velocity: 0.48, lengthSubs: 1, direction: 'up' },
+      { beat: 1, sub: 2, velocity: 0.48, lengthSubs: 1, direction: 'up' },
+      { beat: 2, sub: 2, velocity: 0.48, lengthSubs: 1, direction: 'up' },
+      { beat: 3, sub: 2, velocity: 0.48, lengthSubs: 1, direction: 'up' },
+    ],
   },
 ]
 
@@ -155,6 +355,11 @@ export function drumHitsAtBeat(style: StylePattern, beat: number): DrumHit[] {
 /** 该拍上的贝斯音 */
 export function bassHitsAtBeat(style: StylePattern, beat: number): BassHit[] {
   return style.bass.filter((h) => h.beat === beat)
+}
+
+/** 该拍上的和弦铺底 */
+export function compHitsAtBeat(style: StylePattern, beat: number): CompHit[] {
+  return style.comp.filter((h) => h.beat === beat)
 }
 
 /**
@@ -189,4 +394,32 @@ export function bassMidiForChord(
   const index = tone === 'root' ? 0 : tone === 'third' ? 1 : tone === 'fifth' ? 2 : 3
   const semitone = (intervals[index] ?? intervals[intervals.length - 1] ?? 0) % 12
   return baseMidi + rootPc + semitone + octave * 12
+}
+
+/** 和弦铺底的基准音区：C3。比贝斯高一个八度，两件乐器不会挤在同一个频段。 */
+export const COMP_BASE_MIDI = 48
+
+/**
+ * 当前和弦 → 铺底用的 MIDI 音组。
+ *
+ * 三和弦补一个**高八度根音**（C3 E3 G3 C4）：只有 3 个音挤在同一八度时，
+ * 听感就是「薄」。七和弦本来就 4 个音，直接用。
+ *
+ * 与 `bassMidiForChord` 同一套音程来源（`CHORD_TYPES.intervals`），所以换调 / 换和弦
+ * / 手改和弦类型都不会出现「贝斯是 C、铺底却是 F」这种分叉。
+ */
+export function chordMidiNotes(
+  chord: { root: string; type: string },
+  baseMidi = COMP_BASE_MIDI,
+  maxNotes = 4
+): number[] {
+  const rootPc = getNoteIndex(chord.root)
+  if (rootPc < 0) return []
+  const def = CHORD_TYPES.find((t) => t.name === normalizeChordType(chord.type))
+  const intervals = def?.intervals ?? [0, 4, 7]
+  const tones = intervals.slice(0, Math.max(1, maxNotes))
+  if (tones.length < 2) return tones.map((semitone) => baseMidi + rootPc + semitone)
+  // 音数不足时补高八度根音（三和弦 3 → 4），让和声有厚度
+  const voiced = tones.length < maxNotes ? [...tones, 12] : tones
+  return voiced.map((semitone) => baseMidi + rootPc + semitone)
 }

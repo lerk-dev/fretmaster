@@ -235,8 +235,25 @@ export const PracticeFretboard = memo(function PracticeFretboard({
       role: cell.role,
       displayText: cell.degree ? cell.degree : formatNoteByAccidentalSetting(cell.note),
       showText: cell.showText,
+      zoneState: cell.zoneState,
     }
   }
+
+  /**
+   * 把位限制在经典指板上的「两端亮线」。
+   *
+   * 🚨 经典指板的竖线是**每个格子自己的 border-right**，范围起点那条线其实属于左侧那个
+   * **范围外**的格子 ⇒ 只把范围外压暗时，5–8 品的第 5 品左边会缺一条线（用户实测）。
+   * 所以范围首格补左边框、末格补右边框（宽度/颜色见 app/globals.css 的 `fret-cell--zone-*`）。
+   */
+  const zoneStartFret = roleCtx.fretZoneStart
+  const zoneEndFret = Math.min(fretCount, roleCtx.fretZoneStart + roleCtx.fretZoneSize - 1)
+  const zoneEdgeClass = (fret: number, zoneState: string) =>
+    zoneState !== 'in'
+      ? ''
+      : cn(fret === zoneStartFret && fret > 0 && 'fret-cell--zone-start', fret === zoneEndFret && 'fret-cell--zone-end')
+  /** 范围外：统一走 CSS 压暗（只压文字/底色，保留格线） */
+  const zoneOutClass = (zoneState: string) => (zoneState === 'out' ? 'fret-cell--zone-out' : '')
   /**
    * 单音全指板的连线路由：坐标靠真实 DOM 矩形测量（空弦列更窄、手机端会压缩，
    * 解析计算会漂）。未传 `connectPoints` 时这个 hook 不做任何事。
@@ -307,6 +324,7 @@ export const PracticeFretboard = memo(function PracticeFretboard({
               disabled={!isStringEnabled}
               data-role={openCell.role}
               data-position={`${stringIndex}-0`}
+              data-zone={openCell.zoneState === 'off' ? undefined : openCell.zoneState}
               data-voicing={inVoicing(stringIndex, 0) ? '1' : undefined}
               aria-label={isStringEnabled ? t('fretboard_position_label').replace('{note}', formatNoteByAccidentalSetting(openCell.note)).replace('{string}', String(stringIndexToNumber(stringIndex))).replace('{fret}', '0') : undefined}
               className={cn(
@@ -321,6 +339,8 @@ export const PracticeFretboard = memo(function PracticeFretboard({
                 // 琴枕（0 品与 1 品之间）的竖线与各品之间的线用同一组颜色/宽度：
                 // 之前空弦格没有 border，这条线全靠底色对比，浅色主题下几乎看不见。
                 "border-r",
+                zoneOutClass(openCell.zoneState),
+                zoneEdgeClass(0, openCell.zoneState),
                 isStringEnabled 
                   ? cn("border-border/50 dark:border-zinc-600/50 text-foreground/80 bg-secondary/80 hover:bg-secondary", getNoteButtonColor(openCell.note, stringIndex, 0), inVoicing(stringIndex, 0) && "fret-cell--voicing")
                   : "border-border/30 dark:border-zinc-800/50 text-muted-foreground/50 bg-muted/30 cursor-not-allowed"
@@ -338,7 +358,7 @@ export const PracticeFretboard = memo(function PracticeFretboard({
             {Array.from({ length: fretCount }, (_, fret) => {
               const actualFret = fret + 1
               // 与空弦（0 品）共用同一套判定：命中题目 ⇒ 音级符号，否则 ⇒ 音名；可见性也一致
-              const { note, role, displayText, showText } = cellOf(stringIndex, actualFret)
+              const { note, role, displayText, showText, zoneState } = cellOf(stringIndex, actualFret)
               return (
                 <button
                   key={actualFret}
@@ -346,6 +366,7 @@ export const PracticeFretboard = memo(function PracticeFretboard({
                   disabled={!isStringEnabled}
                   data-role={role}
                   data-position={`${stringIndex}-${actualFret}`}
+                  data-zone={zoneState === 'off' ? undefined : zoneState}
                   data-voicing={inVoicing(stringIndex, actualFret) ? '1' : undefined}
                   aria-label={isStringEnabled ? t('fretboard_position_label').replace('{note}', formatNoteByAccidentalSetting(note)).replace('{string}', String(stringIndexToNumber(stringIndex))).replace('{fret}', String(actualFret)) : undefined}
                   className={cn(
@@ -359,6 +380,8 @@ export const PracticeFretboard = memo(function PracticeFretboard({
                     "flex-1 h-8 sm:h-10 text-2xs-plus sm:text-base font-fretboard font-medium transition-all duration-150 min-w-[20px] sm:min-w-[28px]",
                     "flex items-center justify-center relative z-10",
                     "border-r",
+                    zoneOutClass(zoneState),
+                    zoneEdgeClass(actualFret, zoneState),
                     isStringEnabled
                       ? cn("border-border/50 dark:border-zinc-600/50", getNoteButtonColor(note, stringIndex, actualFret), inVoicing(stringIndex, actualFret) && "fret-cell--voicing")
                       : "border-border/30 dark:border-zinc-800/50 text-muted-foreground/50 bg-muted/30 cursor-not-allowed"

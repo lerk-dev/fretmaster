@@ -1,8 +1,8 @@
 ﻿"use client"
 
-import { useState, useCallback, useEffect, useRef, useMemo } from "react"
+import { useState, useCallback, useEffect, useRef, useMemo, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
-import { useAppStore, useAudioSettings, usePracticeSettings, useMetronomeSettings, useScore, useIsPlaying, useDisplayScale, useUser, useChordSymbols } from "@/lib/store"
+import { useAppStore, useAudioSettings, usePracticeSettings, useMetronomeSettings, useScore, useIsPlaying, useDisplayScale, useUser, useChordSymbols, clampAccompanimentVolume } from "@/lib/store"
 import { useChordExercise } from "@/hooks/use-chord-exercise"
 import { useIntervalExercise } from "@/hooks/use-interval-exercise"
 import { useStructureWindowDrag } from "@/hooks/use-structure-window-drag"
@@ -17,6 +17,7 @@ import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts"
 import { useAudioDeviceEnumeration } from "@/hooks/use-audio-device-enumeration"
 import { useFeedbackSound } from "@/hooks/use-feedback-sound"
 import { useMetronomeScheduler } from "@/hooks/use-metronome-scheduler"
+import { useJamPlayer, JAM_PARTS_DEFAULT, type JamPart, type JamParts } from "@/hooks/use-jam-player"
 import { useTuner } from "@/hooks/use-tuner"
 import { useAudioInput, type DetectedPitchForMatch } from "@/hooks/use-audio-input"
 import { logger } from "@/lib/logger"
@@ -32,6 +33,7 @@ import { getStatsByTimeRange as computeStatsByTimeRange } from "@/lib/stats-rang
 import {
   NOTES,
   NOTES_FLAT,
+  SCALE_MODES,
 } from "@/lib/page-theory-data"
 import { effectiveFretboardIntervals } from "@/lib/interval-index"
 import { resolveAvailableStringIndexes } from "@/lib/string-index"
@@ -53,6 +55,9 @@ import {
 } from "@/lib/page-theory-functions"
 import { scaleDegreeLabels } from "@/lib/scale-degree-display"
 import { getNoteButtonColor as computeNoteButtonColor } from "@/lib/fretboard-note-button-color"
+import { JAM_TRACKS, getJamTrack, type JamTrack } from "@/lib/jam-tracks"
+import { buildJamChords, transposeJamKey, type JamDegreeDisplay } from "@/lib/jam-progression"
+import { getJamClock, subscribeJamClock } from "@/lib/jam-clock"
 import { ALL_PRACTICE_LEVELS, PRACTICE_MODE_GROUPS } from "@/lib/practice-levels"
 
 // UI 层别名：沿用页面里的历史命名，数据统一来自 lib/practice-levels（唯一真相源）
@@ -92,6 +97,8 @@ import { AppHeader } from "@/components/app-header"
 import { FullscreenOverlay } from "@/components/fullscreen-overlay"
 import { PracticeFretboard } from "@/components/practice-fretboard"
 import { GuitarRunFretboard } from "@/components/guitarrun-fretboard"
+import { JamLibrary } from "@/components/jam-library"
+import { JamPlayer } from "@/components/jam-player"
 import { StatsPanel } from "@/components/stats-panel"
 import { ChordExerciseKeyboard } from "@/components/chord-exercise-keyboard"
 import { ChordProgressionKeyboard } from "@/components/chord-progression-keyboard"
@@ -133,6 +140,8 @@ import {
   GripVertical,
   Square,
   BookOpen,
+  Radio,
+  Lock,
 } from "lucide-react"
 import { toast } from "sonner"
 import { createTranslator } from '@/lib/i18n'
@@ -206,6 +215,7 @@ export default function FretMasterPage() {
     { id: "chord_exercise", label: t('nav_chord_exercise'), Icon: Guitar },
     { id: "chord", label: t('nav_chord'), Icon: ListMusic },
     { id: "scale", label: t('nav_scale'), Icon: Music },
+    { id: "jam", label: t('jam'), Icon: Radio },
     { id: "theory", label: t('nav_theory'), Icon: BookOpen },
     { id: "stats", label: t('nav_stats'), Icon: BarChart3 },
   ], [t])
@@ -223,6 +233,7 @@ export default function FretMasterPage() {
 
   /** 折叠进「更多」面板的页面（桌面侧栏仍逐个列出，不受影响） */
   const bottomFoldedItems = useMemo(() => [
+    { id: "jam", label: t('jam'), Icon: Radio, shortLabel: t('jam') },
     { id: "theory", label: t('nav_theory'), Icon: BookOpen, shortLabel: t('nav_short_theory') },
     { id: "stats", label: t('nav_stats'), Icon: BarChart3, shortLabel: t('nav_short_stats') },
   ], [t])
@@ -471,7 +482,45 @@ export default function FretMasterPage() {
   const fretZoneEnabled = practiceSettings.fretZoneEnabled
   const setFretZoneEnabled = store.setFretZoneEnabled
   const fretZoneStart = practiceSettings.fretZoneStart
+  const setFretZoneStart = store.setFretZoneStart
   const fretZoneSize = practiceSettings.fretZoneSize
+  const setFretZoneSize = store.setFretZoneSize
+  // 老存档的 practice 是顶层浅合并进来的，可能没有这个字段 ⇒ 显式收敛成布尔
+  const fretZoneRandom = practiceSettings.fretZoneRandom === true
+  const setFretZoneRandom = store.setFretZoneRandom
+
+  /**
+   * 把位限制的快捷设置（练习面板里的预设按钮）。
+   *
+   * 🚨 顺序必须是 size → start → enabled：store 的 setter 会按**当前的另一维**夹取，
+   * 先设 start 会被旧 size 夹到错误位置（例如从 0–4 切到 9–12 会落到 6–9）。
+   * 预设本身保证 `start + size - 1 <= fretCount`，所以设完 size 后 start 不会被改。
+   */
+  const handleFretZoneChange = useCallback(
+    (patch: { enabled?: boolean; start?: number; size?: number; random?: boolean }) => {
+      if (typeof patch.size === 'number') setFretZoneSize(patch.size)
+      if (typeof patch.start === 'number') setFretZoneStart(patch.start)
+      if (typeof patch.random === 'boolean') setFretZoneRandom(patch.random)
+      if (typeof patch.enabled === 'boolean') setFretZoneEnabled(patch.enabled)
+    },
+    [setFretZoneSize, setFretZoneStart, setFretZoneRandom, setFretZoneEnabled]
+  )
+
+  /**
+   * 每题随机把位（借鉴 FretQuest 的 `positionAssessment`）：在允许范围内随机挑一个
+   * 与当前宽度相同的把位窗口，并写回 store —— 指板锁定、点击判定、范围徽章读的是同一个值。
+   *
+   * 返回值供调用方在**同一帧**里直接用它出题：`setFretZoneStart` 要到下一次渲染才生效，
+   * 若出题仍读闭包里的 `fretZoneStart`，题目会落在上一个窗口、和锁定范围对不上。
+   */
+  const nextRandomZoneStart = useCallback(() => {
+    const maxStart = Math.max(0, fretCount - fretZoneSize)
+    const start = Math.floor(Math.random() * (maxStart + 1))
+    setFretZoneStart(start)
+    return start
+  }, [fretCount, fretZoneSize, setFretZoneStart])
+
+
   const octaveShiftEnabled = practiceSettings.octaveShiftEnabled
   const setOctaveShiftEnabled = store.setOctaveShiftEnabled
   const octaveShiftMode = practiceSettings.octaveShiftMode
@@ -645,6 +694,95 @@ export default function FretMasterPage() {
     scaleKeyRef, scaleExerciseSequenceRef, scaleExerciseCurrentStepRef,
     selectedScaleRef, scaleComboRef, scaleMaxComboRef,
   } = useScaleExercise({ tuning: instrumentConfig.tuning, fretCount, t })
+
+  // ==================== Jam 即兴伴奏（#6）====================
+  // 曲目/调/速度/循环都是页面级状态；播放进度由 lib/jam-clock.ts 广播，
+  // 页面只订阅「和弦下标」（每小节变一次），避免每拍让这个 5500+ 行组件整树重渲染。
+  const [jamTrackId, setJamTrackId] = useState<string | null>(null)
+  const [jamPlaying, setJamPlaying] = useState(false)
+  const [jamLoop, setJamLoop] = useState(true)
+  const [jamBpm, setJamBpm] = useState(84)
+  const [jamKey, setJamKey] = useState('C')
+  const [jamDegreeDisplay, setJamDegreeDisplay] = useState<JamDegreeDisplay>('roman')
+  /** Jam 混音：鼓 / 贝斯 / 和弦 / 节拍器（借鉴 JammLab，想自己弹的声部可以静音） */
+  const [jamParts, setJamParts] = useState<JamParts>(JAM_PARTS_DEFAULT)
+  const handleJamTogglePart = useCallback((part: JamPart) => {
+    setJamParts((prev) => ({ ...prev, [part]: !prev[part] }))
+  }, [])
+  const jamTrack = useMemo(() => (jamTrackId ? getJamTrack(jamTrackId) : null), [jamTrackId])
+  const jamChords = useMemo(
+    () => (activeTab === 'jam' && jamTrack ? buildJamChords(jamTrack, jamKey) : []),
+    [activeTab, jamTrack, jamKey],
+  )
+  const jamChordIndex = useSyncExternalStore(
+    subscribeJamClock,
+    () => getJamClock().chordIndex,
+    () => 0,
+  )
+  const jamCurrentChord = jamChords[jamChordIndex] ?? jamChords[0] ?? null
+  /** Jam 的「调内音阶」：大调曲目用 Major、小调曲目用 Minor（指板四色的色彩音判据） */
+  const jamScale = jamTrack?.mode === 'minor' ? SCALE_MODES.basic[1] : SCALE_MODES.basic[0]
+  // 老存档可能缺 accompanimentVolume（undefined）—— 夹成默认值，避免「进度在走但没声」
+  const jamVolume = clampAccompanimentVolume(metronomeSettings.accompanimentVolume)
+  const { seek: jamSeek, stop: jamStop, prime: jamPrime } = useJamPlayer({
+    track: activeTab === 'jam' ? jamTrack : null,
+    key: jamKey,
+    bpm: jamBpm,
+    playing: activeTab === 'jam' && jamPlaying,
+    loop: jamLoop,
+    volume: jamVolume,
+    parts: jamParts,
+    onEnded: () => setJamPlaying(false),
+  })
+
+  const handleJamSelect = useCallback((track: JamTrack) => {
+    // 换曲先归零传输位置，再套用曲目自带的调 / 速度
+    jamStop()
+    setJamTrackId(track.id)
+    setJamKey(track.key)
+    setJamBpm(track.bpm)
+    setJamLoop(true)
+  }, [jamStop])
+
+  const handleJamBack = useCallback(() => {
+    setJamPlaying(false)
+    jamStop()
+    setJamTrackId(null)
+  }, [jamStop])
+
+  const handleJamTogglePlay = useCallback(() => {
+    // 在点击事件里同步创建/恢复 AudioContext：只在 effect 里建，部分浏览器会保持 suspended，
+    // 表现正是「进度在走、完全没声音」。
+    if (!jamPlaying) jamPrime()
+    setJamPlaying(!jamPlaying)
+  }, [jamPlaying, jamPrime])
+
+  const handleJamStop = useCallback(() => {
+    setJamPlaying(false)
+    jamStop()
+  }, [jamStop])
+
+  const handleJamToggleLoop = useCallback(() => {
+    setJamLoop((loop) => !loop)
+  }, [])
+
+  const handleJamBpmChange = useCallback((value: number) => {
+    if (!Number.isFinite(value)) return
+    setJamBpm(Math.min(240, Math.max(40, Math.round(value))))
+  }, [])
+
+  const handleJamTranspose = useCallback((delta: number) => {
+    setJamKey((key) => transposeJamKey(key, delta))
+  }, [])
+
+  // 离开 Jam 页立即静音（与节拍器「切页即停」同一语义）
+  useEffect(() => {
+    if (activeTab !== 'jam' && jamPlaying) {
+      setJamPlaying(false)
+      jamStop()
+    }
+  }, [activeTab, jamPlaying, jamStop])
+
 
   // 和弦转换练习状态
   const [showFretboard, setShowFretboard] = useState(false)
@@ -1295,22 +1433,30 @@ export default function FretMasterPage() {
    * 所有该音，15 品就 15 品内全部。不再另设「品域」上限——两个上限互相打架时，
    * 「全部」其实只覆盖了前半段，用户以为弹完了其实没弹到。
    */
-  const buildSingleNoteRoundFor = useCallback((note: string) => {
+  const buildSingleNoteRoundFor = useCallback((note: string, zoneStartOverride?: number) => {
     // 🚨 调弦必须显式传下去：`getNoteAtPosition` 默认读全局调弦，而全局调弦是靠渲染期
     //    `setStringTuning` 写的 —— 换乐器（不同调弦、同弦数）时本回调的身份不会变，
     //    按旧调弦枚举出来的落点会残留一整轮。
+    // `zoneStartOverride`：每题随机把位时调用方已抽好窗口（store 还没渲染），必须用它。
+    const zoneStart = zoneStartOverride ?? fretZoneStart
     const positions = enumerateTargetPositions({
       targetNote: note,
       maxFret: fretCount,
       allowedStringIndexes: resolveAvailableStringIndexes(selectedStrings, STRING_COUNT),
       tuning: resolveInstrumentConfig(user.instrument).tuning,
+    }).filter((position) => {
+      // 把位限制必须对「单音全指板」同样生效：`handleFretClick` 会拒绝品区外点击，
+      // 若这里仍按全指板出题，落在范围外的目标永远点不到（借鉴 FretQuest 的 range 语义）。
+      if (!fretZoneEnabled) return true
+      const maxFret = Math.min(fretCount, zoneStart + fretZoneSize - 1)
+      return position.fret >= zoneStart && position.fret <= maxFret
     })
     // 八度梯子：空弦组 → 4弦2品 → 2弦5品 → 5弦7品 → 3弦9品 → 1弦12品 → 下一把位……
     const tour = buildTour(positions, 'octave')
     const total =
       singleNoteQuota === 'all' ? tour.length : Math.min(singleNoteQuota, tour.length)
     return { tour, total }
-  }, [fretCount, selectedStrings, STRING_COUNT, singleNoteQuota, user.instrument])
+  }, [fretCount, selectedStrings, STRING_COUNT, singleNoteQuota, user.instrument, fretZoneEnabled, fretZoneStart, fretZoneSize])
 
   /** 当前音的一轮（仅用于渲染进度与位置校验；未开启时为空） */
   const singleNoteRound = useMemo(
@@ -1438,9 +1584,13 @@ export default function FretMasterPage() {
   )
 
   const generateNewTarget = useCallback(() => {
+    // 每题随机把位：先抽好本窗口的起点（并写回 store，指板锁定跟着走），
+    // 下面出题一律用这个**局部值**，避免读到上一帧的 `fretZoneStart`。
+    const zoneStart =
+      fretZoneEnabled && fretZoneRandom ? nextRandomZoneStart() : fretZoneStart
     // 单音全指板：目标音固定，只按当前位置推进；首题/重开一轮都从这里进
     if (singleNoteEnabled) {
-      const { tour } = buildSingleNoteRoundFor(singleNoteNote)
+      const { tour } = buildSingleNoteRoundFor(singleNoteNote, zoneStart)
       setSingleNoteHits(0)
       setSingleNoteFound([])
       setSingleNoteSkipped([])
@@ -1465,8 +1615,8 @@ export default function FretMasterPage() {
     let minFret = 0
     let maxFret = fretCount
     if (fretZoneEnabled) {
-      minFret = fretZoneStart
-      maxFret = Math.min(fretCount, fretZoneStart + fretZoneSize - 1)
+      minFret = zoneStart
+      maxFret = Math.min(fretCount, zoneStart + fretZoneSize - 1)
     }
 
     // 弱点加权出题：枚举品区内所有可用位置，按掌握度权重随机（正确率低的位置权重更高）
@@ -1538,14 +1688,17 @@ export default function FretMasterPage() {
     }
 
     // 不在此处记录练习统计 —— 仅在用户答对时记录（见 handleMIDINoteInput）
-  }, [STRING_COUNT, selectedStrings, fretCount, fretZoneEnabled, weaknessWeightedEnabled, octaveShiftEnabled, intervalRootMode, fretZoneStart, fretZoneSize, user.instrument, octaveShiftMode, setRootNote, singleNoteEnabled, singleNoteNote, singleNotePrompt, buildSingleNoteRoundFor])
+  }, [STRING_COUNT, selectedStrings, fretCount, fretZoneEnabled, weaknessWeightedEnabled, octaveShiftEnabled, intervalRootMode, fretZoneStart, fretZoneSize, fretZoneRandom, nextRandomZoneStart, user.instrument, octaveShiftMode, setRootNote, singleNoteEnabled, singleNoteNote, singleNotePrompt, buildSingleNoteRoundFor])
 
   /**
    * 重开一轮：清空本轮的找到/跳过记录，切到 `nextNote`，并按提示方式点亮第一格。
    */
   const restartSingleNoteRound = useCallback(
     (nextNote: string) => {
-      const nextRound = buildSingleNoteRoundFor(nextNote)
+      // 每题随机把位：每开一轮重新抽一个窗口（单音模式下「一题」= 一轮）
+      const zoneStart =
+        fretZoneEnabled && fretZoneRandom ? nextRandomZoneStart() : undefined
+      const nextRound = buildSingleNoteRoundFor(nextNote, zoneStart)
       setSingleNoteHits(0)
       setSingleNoteFound([])
       setSingleNoteSkipped([])
@@ -1558,7 +1711,7 @@ export default function FretMasterPage() {
       //    清掉等于用户永远看不到小结（本轮成绩被下一轮覆盖）。小结留到
       //    「下一轮首次命中/跳过」或用户点 ✕ 时再退场。
     },
-    [buildSingleNoteRoundFor, singleNotePrompt],
+    [buildSingleNoteRoundFor, singleNotePrompt, fretZoneEnabled, fretZoneRandom, nextRandomZoneStart],
   )
 
   /**
@@ -2296,8 +2449,38 @@ export default function FretMasterPage() {
               小屏（< lg）仍是「撑满可用宽度」，行为不变。
             */}
             <div className="app-content-column max-w-4xl lg:max-w-[60rem] xl:max-w-[66rem] 2xl:max-w-[72rem] mx-auto space-y-3 sm:space-y-4">
-              {/* Control Panel - 统计/乐理页面不显示（依赖场景，无练习需控制） */}
-              {activeTab !== "stats" && activeTab !== "theory" && (
+              {/* Jam 即兴伴奏（#6）：未选曲目显示曲库，选中后显示播放器 */}
+              {activeTab === "jam" && (
+                jamTrack ? (
+                  <JamPlayer
+                    t={t}
+                    track={jamTrack}
+                    chords={jamChords}
+                    keyName={jamKey}
+                    bpm={jamBpm}
+                    playing={jamPlaying}
+                    loop={jamLoop}
+                    degreeDisplay={jamDegreeDisplay}
+                    volume={jamVolume}
+                    parts={jamParts}
+                    onTogglePart={handleJamTogglePart}
+                    onVolumeChange={setAccompanimentVolume}
+                    onTogglePlay={handleJamTogglePlay}
+                    onStop={handleJamStop}
+                    onToggleLoop={handleJamToggleLoop}
+                    onBpmChange={handleJamBpmChange}
+                    onTranspose={handleJamTranspose}
+                    onDegreeDisplayChange={setJamDegreeDisplay}
+                    onSeek={jamSeek}
+                    onBack={handleJamBack}
+                  />
+                ) : (
+                  <JamLibrary t={t} tracks={JAM_TRACKS} onSelect={handleJamSelect} />
+                )
+              )}
+
+              {/* Control Panel - 统计/乐理页面不显示（依赖场景，无练习需控制）；Jam 用播放器自己的传输控件 */}
+              {activeTab !== "stats" && activeTab !== "theory" && activeTab !== "jam" && (
               <Card
                 ref={practiceCardRef}
                 tabIndex={0}
@@ -2391,6 +2574,12 @@ export default function FretMasterPage() {
                       stringCount={STRING_COUNT}
                       selectedStrings={selectedStrings}
                       onSelectedStringsChange={setSelectedStrings}
+                      fretZoneEnabled={fretZoneEnabled}
+                      fretZoneStart={fretZoneStart}
+                      fretZoneSize={fretZoneSize}
+                      fretZoneRandom={fretZoneRandom}
+                      fretCount={fretCount}
+                      onFretZoneChange={handleFretZoneChange}
                       pitchFindingTime={pitchFindingTime}
                       onPitchFindingTimeChange={setPitchFindingTime}
                       showPracticeSuggestions={showPracticeSuggestions}
@@ -2793,6 +2982,26 @@ export default function FretMasterPage() {
                 />
               )}
 
+              {/* 把位限制提示（借鉴 FretQuest）：范围外的格子在指板上压暗并锁定 */}
+              {activeTab === "practice" && fretZoneEnabled && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-1.5 text-xs">
+                  <Lock className="h-3.5 w-3.5 text-primary" />
+                  <span className="text-muted-foreground">{t('practice_range_label')}</span>
+                  <strong className="font-mono text-primary">
+                    {fretZoneStart}–{Math.min(fretCount, fretZoneStart + fretZoneSize - 1)}
+                  </strong>
+                  {fretZoneRandom && (
+                    <span
+                      className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary"
+                      data-testid="practice-range-random"
+                    >
+                      {t('practice_range_random')}
+                    </span>
+                  )}
+                  <span className="text-muted-foreground/80">{t('practice_range_locked')}</span>
+                </div>
+              )}
+
               {/* Fretboard - 根据模式显示/隐藏，统计/乐理页面不显示 */}
               {activeTab !== "stats" && activeTab !== "theory" &&
                (activeTab !== "chord" || showChordFretboard) &&
@@ -2809,12 +3018,12 @@ export default function FretMasterPage() {
                     selectedStrings={selectedStrings}
                     rootNote={rootNote}
                     selectedIntervals={fretboardIntervals}
-                    scaleKey={scaleKey}
-                    selectedScale={selectedScale}
+                    scaleKey={activeTab === "jam" ? jamKey : scaleKey}
+                    selectedScale={activeTab === "jam" ? jamScale : selectedScale}
                     scaleExerciseSequence={scaleExerciseSequence}
                     transposedChords={transposedChords}
                     currentChordIndex={currentChordIndex}
-                    chordExerciseTargetChord={chordExerciseTargetChord}
+                    chordExerciseTargetChord={activeTab === "jam" ? jamCurrentChord : chordExerciseTargetChord}
                     FRET_MARKERS={FRET_MARKERS}
                     targetNote={targetNote}
                     singleNoteTarget={singleNoteEnabled ? singleNoteNote : undefined}
@@ -2842,12 +3051,12 @@ export default function FretMasterPage() {
                   selectedStrings={selectedStrings}
                   rootNote={rootNote}
                   selectedIntervals={fretboardIntervals}
-                  scaleKey={scaleKey}
-                  selectedScale={selectedScale}
+                  scaleKey={activeTab === "jam" ? jamKey : scaleKey}
+                  selectedScale={activeTab === "jam" ? jamScale : selectedScale}
                   scaleExerciseSequence={scaleExerciseSequence}
                   transposedChords={transposedChords}
                   currentChordIndex={currentChordIndex}
-                  chordExerciseTargetChord={chordExerciseTargetChord}
+                  chordExerciseTargetChord={activeTab === "jam" ? jamCurrentChord : chordExerciseTargetChord}
                   targetNote={targetNote}
                   singleNoteTarget={singleNoteEnabled ? singleNoteNote : undefined}
                   connectPoints={singleNoteEnabled && singleNoteShowLines ? singleNotePath : undefined}

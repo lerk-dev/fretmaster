@@ -27,6 +27,12 @@ const baseProps = (over: Partial<Props> = {}): Props => ({
   stringCount: 6,
   selectedStrings: [1, 2, 3, 4, 5, 6],
   onSelectedStringsChange: vi.fn(),
+  fretZoneEnabled: false,
+  fretZoneStart: 0,
+  fretZoneSize: 5,
+  fretZoneRandom: false,
+  fretCount: 15,
+  onFretZoneChange: vi.fn(),
   pitchFindingTime: 3,
   onPitchFindingTimeChange: vi.fn(),
   showPracticeSuggestions: false,
@@ -81,15 +87,26 @@ const buttonByName = (name: string) => {
 const noteLabels = (NOTES as string[]).map(toAscii)
 const noteButtons = () => allButtons().filter((b) => noteLabels.includes(b.textContent ?? ''))
 
-/** 展开第 idx 个 Select 并选中文案为 label 的选项（radix 要 pointerdown **再** click 才展开） */
-function pickOption(idx: number, label: string) {
-  const c = [...document.querySelectorAll('[role="combobox"]')][idx] as HTMLElement
-  if (!c) throw new Error(`第 ${idx} 个 combobox 不存在`)
+/** 展开 select（radix 要 pointerdown **再** click 才展开），返回当前所有选项 */
+function openSelect(trigger: HTMLElement) {
+  if (!trigger) throw new Error('combobox 不存在')
   act(() => {
-    c.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
-    c.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   })
-  const opts = [...document.querySelectorAll('[role="option"]')] as HTMLElement[]
+  return [...document.querySelectorAll('[role="option"]')] as HTMLElement[]
+}
+
+/** 收起下拉（只是看选项时用；选中会自动收起） */
+function closeSelect() {
+  act(() => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+}
+
+/** 展开指定 select 并选中文案为 label 的选项 */
+function pickOption(trigger: HTMLElement, label: string) {
+  const opts = openSelect(trigger)
   const opt = opts.find((o) => o.textContent === label)
   if (!opt) throw new Error(`找不到选项「${label}」；实际有：${opts.map((o) => o.textContent).join(' | ')}`)
   act(() => { opt.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
@@ -162,6 +179,78 @@ describe('PracticeModeControls — 目标音符与琴弦', () => {
   })
 })
 
+describe('PracticeModeControls — 把位限制（借鉴 FretQuest）', () => {
+  /** 把位限制改成下拉：触发按钮带 data-testid，值即当前状态 */
+  const zoneTrigger = (container: HTMLElement) =>
+    container.querySelector('[data-testid="fret-zone-select"]') as HTMLElement
+  const zoneText = (container: HTMLElement) => zoneTrigger(container).textContent ?? ''
+
+  it('默认「全指板」', () => {
+    const p = mount(baseProps({ fretZoneEnabled: false }))
+    expect(zoneText(p.container)).toContain('fret_zone_all')
+    // 不再内联展开：面板里没有预设按钮
+    expect(p.container.querySelector('[data-testid="fret-zone-preset-5"]')).toBeNull()
+  })
+
+  it('当前值跟随 store：固定窗口显示区间，随机显示「每题随机」', () => {
+    const a = mount(baseProps({ fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 4 }))
+    expect(zoneText(a.container)).toContain('5–8')
+    a.unmount()
+    const b = mount(
+      baseProps({ fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 4, fretZoneRandom: true })
+    )
+    expect(zoneText(b.container)).toContain('fret_zone_random')
+  })
+
+  it('选固定窗口 → 一次回传 enabled/size/start（顺序由页面负责落库）', () => {
+    const onFretZoneChange = vi.fn()
+    const p = mount(baseProps({ onFretZoneChange, fretCount: 15 }))
+    pickOption(zoneTrigger(p.container), '5–8')
+    expect(onFretZoneChange).toHaveBeenCalledWith({ enabled: true, size: 4, start: 5, random: false })
+  })
+
+  it('选「全指板」→ 关闭品区，同时关掉每题随机', () => {
+    const onFretZoneChange = vi.fn()
+    const p = mount(
+      baseProps({
+        onFretZoneChange,
+        fretZoneEnabled: true,
+        fretZoneStart: 9,
+        fretZoneSize: 4,
+        fretZoneRandom: true,
+      })
+    )
+    pickOption(zoneTrigger(p.container), 'fret_zone_all')
+    expect(onFretZoneChange).toHaveBeenCalledWith({ enabled: false, random: false })
+  })
+
+  it('选「每题随机」→ 一并开启品区', () => {
+    const onFretZoneChange = vi.fn()
+    const p = mount(baseProps({ onFretZoneChange, fretZoneEnabled: false, fretZoneRandom: false }))
+    pickOption(zoneTrigger(p.container), 'fret_zone_random')
+    expect(onFretZoneChange).toHaveBeenCalledWith({ enabled: true, random: true })
+  })
+
+  it('当前窗口不在预设里（随机抽到的窗口 / 设置面板手调的）→ 仍显示该区间，可原样选中', () => {
+    const onFretZoneChange = vi.fn()
+    const p = mount(
+      baseProps({ onFretZoneChange, fretZoneEnabled: true, fretZoneStart: 7, fretZoneSize: 3 })
+    )
+    expect(zoneText(p.container)).toContain('7–9')
+    // 选中「自己」= 值没变，radix 不会触发 onValueChange（也就不会把 random 等标志冲掉）
+    pickOption(zoneTrigger(p.container), '7–9')
+    expect(onFretZoneChange).not.toHaveBeenCalled()
+  })
+
+  it('超出指板品数的预设不出现在下拉里', () => {
+    const p = mount(baseProps({ fretCount: 12 }))
+    const labels = openSelect(zoneTrigger(p.container)).map((o) => o.textContent)
+    closeSelect()
+    expect(labels).toContain('9–12')
+    expect(labels).not.toContain('13–16')
+  })
+})
+
 describe('PracticeModeControls — 显示选项与答题模式', () => {
   it('显示/隐藏音符按钮的文案随 showAllNotes 切换', () => {
     const a = mount(baseProps({ showAllNotes: false }))
@@ -186,12 +275,29 @@ describe('PracticeModeControls — 显示选项与答题模式', () => {
     expect(upd!(true)).toBe(false)
   })
 
-  it('练习建议开关的 checked 与 props 一致', () => {
-    const a = mount(baseProps({ showPracticeSuggestions: true }))
-    expect(document.querySelector('button[role="switch"]')).toHaveAttribute('aria-checked', 'true')
+  it('练习建议收成图标按钮：aria-pressed 与 props 一致，点击取反', () => {
+    const onShowPracticeSuggestionsChange = vi.fn()
+    const a = mount(
+      baseProps({ showPracticeSuggestions: true, onShowPracticeSuggestionsChange })
+    )
+    const btn = a.container.querySelector(
+      '[data-testid="practice-suggestions-toggle"]'
+    ) as HTMLButtonElement
+    expect(btn.getAttribute('aria-pressed')).toBe('true')
+    // 图标按钮必须把说明放在 aria-label / title 上，否则读屏只知道「按钮」
+    expect(btn.getAttribute('aria-label')).toBe('pitch_finding_show_suggestions')
+    expect(btn.getAttribute('title')).toBe('pitch_finding_show_suggestions')
+    act(() => btn.click())
+    expect(onShowPracticeSuggestionsChange).toHaveBeenCalledWith(false)
     a.unmount()
-    mount(baseProps({ showPracticeSuggestions: false }))
-    expect(document.querySelector('button[role="switch"]')).toHaveAttribute('aria-checked', 'false')
+    const b = mount(baseProps({ showPracticeSuggestions: false }))
+    expect(
+      (
+        b.container.querySelector(
+          '[data-testid="practice-suggestions-toggle"]'
+        ) as HTMLElement
+      ).getAttribute('aria-pressed')
+    ).toBe('false')
   })
 
   it('练习未进行时切换答题模式：不重置任何练习态', () => {
@@ -223,7 +329,7 @@ describe('PracticeModeControls — 显示选项与答题模式', () => {
 
   it('时长下拉存在且可用', () => {
     mount(baseProps())
-    const combo = document.querySelector('[role="combobox"]')!
+    const combo = document.querySelector('[data-testid="practice-duration-select"]')!
     expect(combo).not.toHaveAttribute('disabled')
     expect(combo).toHaveAttribute('aria-expanded', 'false')
   })
@@ -236,7 +342,10 @@ describe('PracticeModeControls — 显示选项与答题模式', () => {
   it('时长下拉：回传**数字** 5，不是字符串 "5"', () => {
     const onPitchFindingTimeChange = vi.fn()
     mount(baseProps({ pitchFindingTime: 1, onPitchFindingTimeChange }))
-    pickOption(0, 'pitch_finding_5_minutes')
+    pickOption(
+      document.querySelector('[data-testid="practice-duration-select"]') as HTMLElement,
+      'pitch_finding_5_minutes',
+    )
     expect(onPitchFindingTimeChange).toHaveBeenCalledWith(5)
     expect(typeof onPitchFindingTimeChange.mock.calls[0][0]).toBe('number')
   })

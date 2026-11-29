@@ -180,6 +180,7 @@ const CASES: Case[] = [
   { label: 'setFretZoneEnabled → practice.fretZoneEnabled', call: () => S().setFretZoneEnabled(true), changed: [{ path: 'practice.fretZoneEnabled', to: true }] },
   { label: 'setFretZoneStart → practice.fretZoneStart', call: () => S().setFretZoneStart(6), changed: [{ path: 'practice.fretZoneStart', to: 6 }] },
   { label: 'setFretZoneSize → practice.fretZoneSize', call: () => S().setFretZoneSize(7), changed: [{ path: 'practice.fretZoneSize', to: 7 }] },
+  { label: 'setFretZoneRandom → practice.fretZoneRandom', call: () => S().setFretZoneRandom(true), changed: [{ path: 'practice.fretZoneRandom', to: true }] },
   { label: 'setOctaveShiftEnabled → practice.octaveShiftEnabled', call: () => S().setOctaveShiftEnabled(true), changed: [{ path: 'practice.octaveShiftEnabled', to: true }] },
   { label: 'setOctaveShiftMode → practice.octaveShiftMode', call: () => S().setOctaveShiftMode('up'), changed: [{ path: 'practice.octaveShiftMode', to: 'up' }] },
   { label: 'setWeaknessWeightedEnabled → practice.weaknessWeightedEnabled', call: () => S().setWeaknessWeightedEnabled(true), changed: [{ path: 'practice.weaknessWeightedEnabled', to: true }] },

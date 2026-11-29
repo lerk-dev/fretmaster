@@ -1087,6 +1087,32 @@
   opacity: 0.28;
 }
 
+/* 把位限制（借鉴 FretQuest）：范围内/外**整片**区分，而不是只压 role === 'muted' 的圆点。
+ * 🚨 题目外的格子本来就没有 role（none）⇒ 只压 muted 的话，圆点皮肤上范围外一点变化都没有，
+ *    用户实测「只有经典指板能看出锁定区」。判定见 lib/fretboard-cell-role.ts 的 zoneState。 */
+.gr-cell--zone-out {
+  opacity: 0.28;
+  filter: grayscale(0.85);
+  cursor: not-allowed;
+}
+/* 范围内：用 inset 阴影铺一层淡青（直接改 background 会盖掉空弦列的底色） */
+.gr-cell--zone-in {
+  box-shadow: inset 0 0 0 999px rgba(72, 207, 255, 0.05);
+}
+
+/* Jam 即兴伴奏（#6）：调内色彩音（蓝） / 调外经过音（灰） */
+.gr-cell--color .gr-note-dot {
+  border: 1px solid #2c6b8a;
+  background: rgba(56, 189, 248, 0.18);
+  color: #bfe9ff;
+}
+.gr-cell--passing .gr-note-dot {
+  border: 1px solid #2b333a;
+  background: #1b2126;
+  color: #5d6873;
+  opacity: 0.45;
+}
+
 /* 一弦三音：下一把位预览（青色虚线闪烁那套） */
 .gr-cell--next .gr-note-dot {
   border: 1px dashed var(--gr-cyan);
@@ -1547,10 +1573,50 @@
   cursor: not-allowed;
   opacity: 0.35;
 }
+/* 把位限制：范围外整格压暗、范围内铺一层淡光（判定同源，见 lib/fretboard-cell-role.ts 的 zoneState） */
+.ft-cell--zone-out {
+  opacity: 0.28;
+  filter: grayscale(0.9);
+  cursor: not-allowed;
+}
+.ft-cell--zone-in {
+  box-shadow: inset 0 0 0 999px rgba(56, 189, 248, 0.06);
+}
 .ft-dot[data-role='muted'] {
   background: rgba(100, 116, 139, 0.35);
   border-color: rgba(255, 255, 255, 0.25);
   color: rgba(255, 255, 255, 0.7);
+}
+/* Jam 即兴伴奏（#6）：调内色彩音（蓝） / 调外经过音（灰） */
+.ft-dot[data-role='color'] {
+  background: rgba(56, 189, 248, 0.4);
+  box-shadow: 0 0 10px rgba(14, 165, 233, 0.45);
+  border-color: rgba(186, 230, 253, 0.7);
+}
+.ft-dot[data-role='passing'] {
+  background: rgba(100, 116, 139, 0.28);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.45);
+  opacity: 0.6;
+}
+
+/* ==================== 把位限制：经典皮肤（格子 = 两条品丝之间的区域） ====================
+ * 🚨 经典指板的竖线是**每个格子自己的 border-right**，不是独立的「品线」元素：
+ *    把范围外的格子整格半透明（原来的 `opacity-20`），范围起点左侧那条线会跟着一起淡掉
+ *    ⇒ 限制 5–8 品时第 5 品左边没有线（用户实测）。
+ * 这里的做法：
+ *   · `--zone-out` 只压文字 + 铺一层淡灰底，**不动边框**；
+ *   · 范围两端的线单独由 `--zone-start` / `--zone-end` 补（起点那条线属于左侧的范围外格子，
+ *     所以必须画在范围内**首格**的左边框上）。 */
+.fret-cell--zone-out {
+  color: hsl(var(--muted-foreground) / 0.45);
+  background: hsl(var(--muted) / 0.45);
+}
+.fret-cell--zone-start {
+  border-left: 2px solid hsl(var(--primary) / 0.65);
+}
+.fret-cell--zone-end {
+  border-right: 2px solid hsl(var(--primary) / 0.65);
 }
 
 /* ==================== 和弦指法（#4） ====================

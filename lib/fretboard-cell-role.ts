@@ -35,6 +35,8 @@ import {
  *                  一弦三音：**下一把位**的预览（青色虚线闪烁那一套）。
  *                  只在**当前把位已跑完**（`threeNpsTarget === null`）时出现 —— 与
  *                  `app/page.tsx` 的 `nextThreeNpsCells` 产出时机同源，见 `resolveBaseRole` 的 ②。
+ * - `color`        Jam 即兴伴奏的「色彩音」：属于当前调音阶、但不是当前和弦音（蓝）
+ * - `passing`      Jam 即兴伴奏的「经过音」：既不在当前调内、也不是和弦音（灰）
  */
 export type FretCellRole =
   | 'none'
@@ -47,6 +49,8 @@ export type FretCellRole =
   | 'preview'
   | 'previewRoot'
   | 'previewStart'
+  | 'color'
+  | 'passing'
 
 /** 下一把位预览的三种强调级别（对应 GuitarRun 的 next-preview / -root / -start） */
 export type ThreeNpsPreviewKind = 'note' | 'root' | 'start'
@@ -125,7 +129,21 @@ export interface FretCellRoleResult {
   showText: boolean
   /** 命中题目时应显示的音级符号；空串表示该显示音名 */
   degree: string
+  /**
+   * 该格相对「把位限制」的位置：
+   *   · `'in'`  在限制范围内
+   *   · `'out'` 在范围外（锁定）
+   *   · `'off'` 未启用限制 / 当前 tab 不适用（默认）
+   *
+   * 🚨 与 `role` **解耦**：题目外的格子 role 本来就是 `none`，只压暗 `role !== 'none'`
+   * 的格子等于「圆点皮肤上什么都看不见」—— 用户实测就只有经典皮肤（配色函数自己压暗）
+   * 能看出锁定区。两套圆点皮肤必须按这个字段给**整片**范围内/外上色。
+   */
+  zoneState: FretZoneState
 }
+
+/** 见 `FretCellRoleResult.zoneState` */
+export type FretZoneState = 'in' | 'out' | 'off'
 
 const cellKey = (stringIndex: number, fret: number) => `${stringIndex}-${fret}`
 
@@ -185,11 +203,25 @@ export function resolveFretCellRole(
   const note = getNoteAtPosition(stringIndex, fret, ctx.tuning)
   const key = cellKey(stringIndex, fret)
 
+  /**
+   * 限制品区：找音练习（practice）不受 `isPlaying` 门禁 —— 把位限制是**范围提示**，
+   * 停止时也要让用户看到「哪些格子被锁定」（借鉴 FretQuest 的 range label 语义）。
+   */
+  const zoneApplies = ctx.isPlaying || ctx.activeTab === 'practice'
+  const zoneMaxFret = Math.min(ctx.fretCount, ctx.fretZoneStart + ctx.fretZoneSize - 1)
+  const zoneState: FretZoneState =
+    !zoneApplies || !ctx.fretZoneEnabled
+      ? 'off'
+      : fret < ctx.fretZoneStart || fret > zoneMaxFret
+        ? 'out'
+        : 'in'
+
   const result = (role: FretCellRole, degree = '', showText = true): FretCellRoleResult => ({
     note,
     role,
     showText,
     degree,
+    zoneState,
   })
 
   /**
@@ -222,11 +254,8 @@ export function resolveFretCellRole(
     const base = resolveBaseRole(ctx, stringIndex, fret, note, key, result, isButtonsTarget)
 
     // ③ 限制品区：把**题目内**的格子压暗（题目外的格子本来就是 none，不需要压暗）
-    if (base.role !== 'none' && ctx.isPlaying && ctx.fretZoneEnabled) {
-      const minFret = ctx.fretZoneStart
-      const maxFret = Math.min(ctx.fretCount, ctx.fretZoneStart + ctx.fretZoneSize - 1)
-      if (fret < minFret || fret > maxFret) out = { ...base, role: 'muted' }
-    }
+    //    整片范围内/外的区分交给 `zoneState`，由两套圆点皮肤落 class（见 `FretCellRoleResult.zoneState`）。
+    if (base.role !== 'none' && zoneState === 'out') out = { ...base, role: 'muted' }
     out ??= base
   }
 
@@ -278,10 +307,30 @@ function resolveBaseRole(
     return result('none', '', false)
   }
 
+  // Jam 即兴伴奏：四色语义（根音 / 和弦音 / 调内色彩音 / 调外经过音）。
+  // 与其它 tab 不同，这里**不依赖 isPlaying**：停止时也要显示当前和弦的指路图。
+  if (ctx.activeTab === 'jam') {
+    const keyIdx = getNoteIndex(ctx.scaleKey)
+    if (keyIdx < 0) return result('none', '', false)
+    const interval = (getNoteIndex(note) - keyIdx + 12) % 12
+    const inScale = ctx.selectedScale.notes.includes(interval)
+    // 圆点里显示**调内音级**（参考站口径）。和弦音若落在调外（借用的 bVII 等），
+    // `scaleDegreeLabel` 会落到半音兜底表给出 `b7` 这类写法 —— 那颗最重要的圆点不能没数字。
+    const scaleDegree = scaleDegreeLabel(ctx.selectedScale, interval)
+
+    const chord = ctx.chordTarget
+    if (chord) {
+      const chordDegree = getNoteDegreeInChord(note, chord.root, chord.type)
+      if (chordDegree) {
+        return result(getNoteIndex(note) === getNoteIndex(chord.root) ? 'root' : 'tone', scaleDegree)
+      }
+    }
+    return inScale ? result('color', scaleDegree) : result('passing', '', false)
+  }
+
   // 和弦练习 / 和弦转换练习：和弦音 = tone，根音 = root
   // （「没开始练习就不亮」由 ⓪ 统一管，这里不再各判一次）
-  if (ctx.activeTab === 'chord_exercise' || ctx.activeTab === 'chord') {
-    const chord = ctx.chordTarget
+  if (ctx.activeTab === 'chord_exercise' || ctx.activeTab === 'chord') {    const chord = ctx.chordTarget
     if (!chord) return result('none', '', false)
     const degree = getNoteDegreeInChord(note, chord.root, chord.type)
     if (!degree) return result('none', '', false)

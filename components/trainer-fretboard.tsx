@@ -45,6 +45,11 @@ export interface TrainerCellView {
   note: string
   /** 和弦指法标记（#4）：给格子加外环，不改变角色配色 */
   voicing?: boolean
+  /**
+   * 把位限制下该格的位置（`'in'` 范围内 / `'out'` 范围外 / 省略 = 未启用）。
+   * 渲染层只负责压暗 / 加淡色底，判定在 `lib/fretboard-cell-role.ts`。
+   */
+  zoneState?: 'in' | 'out' | 'off'
 }
 
 export interface TrainerFretboardProps {
@@ -146,6 +151,9 @@ export const TrainerFretboard = memo(function TrainerFretboard({
                                     !interactive && 'ft-cell--static',
                                     !enabled && 'ft-cell--disabled',
                                     cell?.voicing && 'ft-cell--voicing',
+                                    // 把位限制：范围外整格压暗、范围内铺一层淡光（见 app/globals.css）
+                                    cell?.zoneState === 'out' && 'ft-cell--zone-out',
+                                    cell?.zoneState === 'in' && 'ft-cell--zone-in',
                                 )
                                 const inner = (
                                     <>
@@ -170,6 +178,7 @@ export const TrainerFretboard = memo(function TrainerFretboard({
                                             data-fret={fret}
                                             data-position={`${stringIndex}-${fret}`}
                                             data-role={cell?.role}
+                                            data-zone={cell?.zoneState === 'off' ? undefined : cell?.zoneState}
                                             data-voicing={cell?.voicing ? '1' : undefined}
                                             // 🚨 弦粗**两个分支都要设**：只设在 button 分支的话，
                                             // 只读的「整幅 CAGED」会全落到 `--ft-string-w` 的兜底 1px
@@ -211,6 +220,7 @@ export const TrainerFretboard = memo(function TrainerFretboard({
                                         data-fret={fret}
                                         data-position={`${stringIndex}-${fret}`}
                                         data-role={cell?.role}
+                                        data-zone={cell?.zoneState === 'off' ? undefined : cell?.zoneState}
                                         data-voicing={cell?.voicing ? '1' : undefined}
                                         style={{
                                             ['--ft-string-w' as string]: `${trainerStringLineWidth(stringIndex)}px`,

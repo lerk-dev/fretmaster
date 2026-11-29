@@ -530,6 +530,62 @@ describe('7. 一弦三音（把位 + 目标 + 压暗 + 预览）', () => {
   })
 })
 
+describe('8d. 把位限制（practice 停止时也显示锁定）', () => {
+  const zone = {
+    activeTab: 'practice',
+    isPlaying: false,
+    showAllNotes: true,
+    fretZoneEnabled: true,
+    fretZoneStart: 5,
+    fretZoneSize: 3,
+    fretCount: 15,
+  }
+
+  it('范围外的题目音压暗为 muted（不需要 isPlaying）', () => {
+    const c = ctx({ ...zone, targetNote: 'E' })
+    // 6 弦空弦 E 是本题目标，但落在 5–7 品之外 ⇒ 锁定
+    expect(at(c, 5, 0).role).toBe('muted')
+  })
+
+  it('范围内的题目音保持 target', () => {
+    const c = ctx({ ...zone, targetNote: 'A' })
+    // 6 弦 5 品 = A，落在 5–7 品内
+    expect(at(c, 5, 5).role).toBe('target')
+  })
+
+  it('关掉把位限制后不再压暗', () => {
+    const c = ctx({ ...zone, fretZoneEnabled: false, targetNote: 'E' })
+    expect(at(c, 5, 0).role).toBe('target')
+  })
+
+  /**
+   * `zoneState` 是给两套圆点皮肤用的「整片范围内/外」信号：
+   * 题目外的格子 role 恒为 none，只压 muted 的话那边一点区别都看不出来。
+   */
+  it('zoneState：范围内 in / 范围外 out / 关闭 off', () => {
+    const c = ctx({ ...zone })
+    expect(at(c, 5, 5).zoneState).toBe('in')
+    expect(at(c, 5, 4).zoneState).toBe('out')
+    expect(at(c, 5, 8).zoneState).toBe('out')
+    expect(at(ctx({ ...zone, fretZoneEnabled: false }), 5, 4).zoneState).toBe('off')
+  })
+
+  it('zoneState 与 role 解耦：题目外的格子 role=none，但 zoneState 仍为 out', () => {
+    // 找音练习 + 不显示全部音符 ⇒ 非目标格没有角色
+    const c = ctx({ ...zone, showAllNotes: false, targetNote: 'A' })
+    const cell = at(c, 5, 0)
+    expect(cell.role).toBe('none')
+    expect(cell.zoneState).toBe('out')
+  })
+
+  it('zoneState 上限按 fretCount 夹取（窗口超出指板时）', () => {
+    const c = ctx({ ...zone, fretZoneStart: 13, fretZoneSize: 5 })
+    expect(at(c, 5, 14).zoneState).toBe('in')
+    expect(at(c, 5, 15).zoneState).toBe('in')
+    expect(at(c, 5, 12).zoneState).toBe('out')
+  })
+})
+
 describe('8. 其它 tab / 兜底', () => {
   it('stats / theory / course 等页面 ⇒ 全 none（不显示任何高亮）', () => {
     for (const tab of ['stats', 'theory', 'course', 'unknown']) {
@@ -539,6 +595,75 @@ describe('8. 其它 tab / 兜底', () => {
 
   it('默认返回的 showText 为 false（不会把答案亮出来；1 品起）', () => {
     expect(at(ctx({ activeTab: 'nope' }), 0, 1).showText).toBe(false)
+  })
+})
+
+describe('8c. Jam 即兴伴奏：四色语义（#6）', () => {
+  /** C 大调 + Am 和弦，isPlaying=false（Jam 不依赖练习状态） */
+  const jamCtx = (patch: Partial<FretboardRoleContext> = {}) =>
+    ctx({
+      activeTab: 'jam',
+      isPlaying: false,
+      scaleKey: 'C',
+      selectedScale: { notes: [...MAJOR.notes], intervals: [...MAJOR.intervals] },
+      chordTarget: { root: 'A', type: 'Minor' },
+      ...patch,
+    })
+
+  /** 同 `fretOfPc`，但把「找不到」变成断言失败而不是 undefined */
+  const fretAt = (c: FretboardRoleContext, s: number, want: number): number => {
+    const f = fretOfPc(c, s, want)
+    expect(f, `第 ${s} 弦上找不到相对调性半音 ${want} 的格子`).toBeDefined()
+    return f as number
+  }
+
+  it('根音 = root，且显示调内音级（Am 的 A = 6 级）', () => {
+    const c = jamCtx()
+    const f = fretAt(c, 5, 9) // 第 6 弦的 A
+    const r = at(c, 5, f)
+    expect(r.role).toBe('root')
+    expect(r.degree).toBe('6')
+  })
+
+  it('和弦音 = tone（C 是 Am 的三音，显示 1 级；E 显示 3 级）', () => {
+    const c = jamCtx()
+    expect(at(c, 5, fretAt(c, 5, 0)).role).toBe('tone')
+    expect(at(c, 5, fretAt(c, 5, 0)).degree).toBe('1')
+    expect(at(c, 5, fretAt(c, 5, 4)).role).toBe('tone')
+    expect(at(c, 5, fretAt(c, 5, 4)).degree).toBe('3')
+  })
+
+  it('调内非和弦音 = color（D = 2 级）', () => {
+    const c = jamCtx()
+    const f = fretAt(c, 5, 2)
+    expect(at(c, 5, f)).toMatchObject({ role: 'color', degree: '2' })
+  })
+
+  it('调外音 = passing，不显示数字也不显示音名', () => {
+    const c = jamCtx()
+    const f = fretAt(c, 5, 6) // F♯：不在 C 大调
+    expect(at(c, 5, f)).toMatchObject({ role: 'passing', degree: '', showText: false })
+  })
+
+  it('临时借用的和弦：根音不在调内也用音级标注（C 调的 bVII = B♭）', () => {
+    const c = jamCtx({ chordTarget: { root: 'B♭', type: 'Major' } })
+    const f = fretAt(c, 5, 10)
+    const r = at(c, 5, f)
+    expect(r.role).toBe('root')
+    expect(r.degree).toBe('b7')
+  })
+
+  it('未选和弦时仍按调内音阶上色（根音/和弦音退化为 color）', () => {
+    const c = jamCtx({ chordTarget: null })
+    expect(at(c, 5, fretAt(c, 5, 9)).role).toBe('color')
+    expect(at(c, 5, fretAt(c, 5, 6)).role).toBe('passing')
+  })
+
+  it('品区限制仍会把题目内的音压暗（优先级不变）', () => {
+    const c = jamCtx({ isPlaying: true, fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 3 })
+    const f = fretAt(c, 5, 9) // 6 弦 A 在 5 品，落在品区内
+    expect(at(c, 5, f).role).toBe('root')
+    expect(at(c, 5, 0).role, '空弦在品区外 ⇒ muted').toBe('muted')
   })
 })
 

@@ -3,7 +3,7 @@
 "use client"
 
 import { memo, useEffect, useRef } from 'react'
-import { Clock, Eye, EyeOff, Settings, Target } from 'lucide-react'
+import { Clock, Eye, EyeOff, Lightbulb, Lock, Settings, Target } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -19,6 +19,17 @@ import {
 
 /** 单音全指板：位置提示方式（无提示 / 精确到弦品） */
 export type SingleNotePromptMode = 'none' | 'exact'
+
+/** 把位限制下拉框里的两个特殊值（其余是 `zone:起点:宽度` 编码的固定窗口） */
+const FRET_ZONE_ALL = 'all'
+const FRET_ZONE_RANDOM = 'random'
+/** 把位限制的预设窗口（超出指板品数的会被过滤掉） */
+const FRET_ZONE_PRESETS = [
+  { start: 0, size: 5 },
+  { start: 5, size: 4 },
+  { start: 9, size: 4 },
+  { start: 13, size: 4 },
+] as const
 
 /** 单音全指板的配置快照（父组件持有状态，这里只负责渲染） */
 export interface SingleNoteConfig {
@@ -60,6 +71,23 @@ interface PracticeModeControlsProps {
   /** 已选琴弦（1 起） */
   selectedStrings: number[]
   onSelectedStringsChange: (updater: (prev: number[]) => number[]) => void
+  /**
+   * 把位限制（品区）：开启后只在该品区出题，指板上范围外锁定。
+   * 与设置面板的「5 品区限制」是同一组值，这里提供练习时的快捷入口。
+   */
+  fretZoneEnabled: boolean
+  fretZoneStart: number
+  fretZoneSize: number
+  /** 每题随机把位：每道新题在允许范围内随机挑一个同宽度的把位窗口（借鉴 FretQuest 的 positionAssessment） */
+  fretZoneRandom: boolean
+  fretCount: number
+  /** 只传变化的字段；页面按 size → start → random/enabled 的顺序落库（避开 store 的边界夹取） */
+  onFretZoneChange: (patch: {
+    enabled?: boolean
+    start?: number
+    size?: number
+    random?: boolean
+  }) => void
   /** 找音练习时长（分钟） */
   pitchFindingTime: number
   onPitchFindingTimeChange: (v: number) => void
@@ -111,6 +139,12 @@ export const PracticeModeControls = memo(function PracticeModeControls({
   stringCount,
   selectedStrings,
   onSelectedStringsChange,
+  fretZoneEnabled,
+  fretZoneStart,
+  fretZoneSize,
+  fretZoneRandom,
+  fretCount,
+  onFretZoneChange,
   pitchFindingTime,
   onPitchFindingTimeChange,
   showPracticeSuggestions,
@@ -158,6 +192,36 @@ export const PracticeModeControls = memo(function PracticeModeControls({
     answeredRef.current = false
   }, [highlightedTargetPosition])
 
+  /**
+   * 把位限制改成**下拉选择**（不再内联展开一排按钮）：全指板 / 固定窗口 / 每题随机。
+   * 值编码：`all` · `random` · `zone:起点:宽度`；`zone:*` 用当前值与预设比对。
+   */
+  const fretZonePresetOptions = FRET_ZONE_PRESETS
+    .filter((preset) => preset.start + preset.size - 1 <= fretCount)
+    .map((preset) => ({
+      value: `zone:${preset.start}:${preset.size}`,
+      label: `${preset.start}–${preset.start + preset.size - 1}`,
+    }))
+  const currentZoneValue = `zone:${fretZoneStart}:${fretZoneSize}`
+  // 当前窗口不在预设里（每题随机抽到的、或设置面板手调的）⇒ 补一个选项，否则下拉框显示空白
+  const fretZoneOptions =
+    fretZoneEnabled &&
+    !fretZoneRandom &&
+    !fretZonePresetOptions.some((option) => option.value === currentZoneValue)
+      ? [
+          ...fretZonePresetOptions,
+          {
+            value: currentZoneValue,
+            label: `${fretZoneStart}–${Math.min(fretCount, fretZoneStart + fretZoneSize - 1)}`,
+          },
+        ]
+      : fretZonePresetOptions
+  const fretZoneValue = !fretZoneEnabled
+    ? FRET_ZONE_ALL
+    : fretZoneRandom
+      ? FRET_ZONE_RANDOM
+      : currentZoneValue
+
   return (
 <div className="space-y-2">
   <div className="flex flex-wrap items-end gap-2">
@@ -197,13 +261,60 @@ export const PracticeModeControls = memo(function PracticeModeControls({
           </Button>
         ))}
       </div>
+      {selectedStrings.length < stringCount && (
+        <div className="flex items-center gap-1 text-2xs text-muted-foreground/80">
+          <Lock className="h-3 w-3" />
+          {t('strings_locked_hint')}
+        </div>
+      )}
+    </div>
+
+    {/* 把位限制（借鉴 FretQuest）：下拉选择，不展开占版面 */}
+    <div className="space-y-0.5">
+      <div className="flex items-center gap-1 text-2xs text-muted-foreground leading-3">
+        <Lock className="h-3 w-3" />
+        {t('fret_zone')}
+      </div>
+      <Select
+        value={fretZoneValue}
+        onValueChange={(v) => {
+          if (v === FRET_ZONE_ALL) {
+            onFretZoneChange({ enabled: false, random: false })
+            return
+          }
+          if (v === FRET_ZONE_RANDOM) {
+            onFretZoneChange({ enabled: true, random: true })
+            return
+          }
+          // `zone:起点:宽度`；`custom` 是「当前值不在预设里」的占位项，选中它什么都不用做
+          if (!v.startsWith('zone:')) return
+          const [, start, size] = v.split(':').map(Number)
+          onFretZoneChange({ enabled: true, size, start, random: false })
+        }}
+      >
+        <SelectTrigger
+          className="w-[76px] sm:w-[88px] h-8 text-xs font-mono"
+          data-testid="fret-zone-select"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={FRET_ZONE_ALL}>{t('fret_zone_all')}</SelectItem>
+          {fretZoneOptions.map((option) => (
+            <SelectItem key={option.value} value={option.value} className="font-mono">
+              {option.label}
+            </SelectItem>
+          ))}
+          <SelectItem value={FRET_ZONE_RANDOM}>{t('fret_zone_random')}</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
 
     {/* 练习时长选择 */}
     <div className="space-y-0.5">
       <div className="text-2xs text-muted-foreground leading-3">{t('pitch_finding_practice_time')}</div>
       <Select value={String(pitchFindingTime)} onValueChange={(v) => onPitchFindingTimeChange(Number(v))}>
-        <SelectTrigger className="w-[68px] sm:w-[80px] h-8 text-xs">
+        <SelectTrigger className="w-[68px] sm:w-[80px] h-8 text-xs" data-testid="practice-duration-select">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -218,17 +329,21 @@ export const PracticeModeControls = memo(function PracticeModeControls({
       </Select>
     </div>
 
-    {/* 练习建议开关 */}
+    {/* 练习建议：收成一个图标按钮（原来「文字 + 开关」占了整整一格，横向太贵） */}
     <div className="space-y-0.5">
       <div className="text-2xs text-muted-foreground leading-3">&nbsp;</div>
-      <div className="flex items-center gap-1.5 h-8 px-2 bg-card/30 rounded-md border border-border/30">
-        <Label className="text-xs text-muted-foreground whitespace-nowrap cursor-pointer">{t('pitch_finding_show_suggestions')}</Label>
-        <Switch
-          checked={showPracticeSuggestions}
-          onCheckedChange={onShowPracticeSuggestionsChange}
-          className="scale-90"
-        />
-      </div>
+      <Button
+        variant={showPracticeSuggestions ? "default" : "outline"}
+        size="icon"
+        onClick={() => onShowPracticeSuggestionsChange(!showPracticeSuggestions)}
+        aria-pressed={showPracticeSuggestions}
+        aria-label={t('pitch_finding_show_suggestions')}
+        title={t('pitch_finding_show_suggestions')}
+        data-testid="practice-suggestions-toggle"
+        className="h-8 w-8"
+      >
+        <Lightbulb className="h-4 w-4" />
+      </Button>
     </div>
 
     {/* 显示/隐藏所有音符 */}

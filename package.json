@@ -1,6 +1,6 @@
 {
   "name": "fretmaster",
-  "version": "0.2.254",
+  "version": "0.2.269",
   "private": true,
   "scripts": {
     "dev": "next dev",

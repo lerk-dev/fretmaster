@@ -155,9 +155,12 @@ describe('死键：i18n 里不应有「定义了但全仓无调用方」的键',
     // 的 `level.id` 取自 practice-levels.ts（练习项 id 与分组 id 都要展开）。
     // 新增别的 `\`prefix_${x}\`` 动态键时，必须同步加到这里，否则会误报成死键。
     const levelsSrc = fs.readFileSync(path.resolve(root, 'lib', 'practice-levels.ts'), 'utf8')
-    const dynamicKeys = new Set(
-      [...levelsSrc.matchAll(/id: ["']([a-zA-Z_0-9]+)["']/g)].map(m => `level_desc_${m[1]}`)
-    )
+    const dynamicKeys = new Set([
+      ...[...levelsSrc.matchAll(/id: ["']([a-zA-Z_0-9]+)["']/g)].map(m => `level_desc_${m[1]}`),
+      // 即兴练习难度：JamLibrary / JamPlayer 用 `jam_level_${level}` 模板取，
+      // level 的取值域 1/2/3 定义在 JamTrack.level，静态 grep 抓不到拼接后的字面量。
+      ...[1, 2, 3].map((n) => `jam_level_${n}`),
+    ])
 
     const dead: string[] = []
     for (const k of Object.keys(zh)) {

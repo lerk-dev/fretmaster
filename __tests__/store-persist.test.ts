@@ -13,7 +13,7 @@
  *  B. 真实 localStorage 上的 persist 端到端（白名单 / version / migrate / rehydrate）。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useAppStore, debounceStorage, migratePersistedState } from '@/lib/store'
+import { useAppStore, debounceStorage, migratePersistedState, mergePersistedState } from '@/lib/store'
 
 const KEY = 'fretmaster-store'
 const ls = () => window.localStorage
@@ -329,5 +329,41 @@ describe('老存档的伴奏设置补齐（#5）', () => {
     expect(migrated.metronome.accompanimentEnabled).toBe(true)
     expect(migrated.metronome.accompanimentStyle).toBe('bossa')
     expect(migrated.metronome.accompanimentVolume).toBe(25)
+  })
+})
+
+/**
+ * 🚨 真实用户路径：blob 的 version **已是最新**（2），但保存于伴奏字段出现之前。
+ * zustand 只在 version 变化时调用 migrate ⇒ 上面那些迁移测试救不了这种存档。
+ * 缺少 accompanimentVolume ⇒ undefined ⇒ 播放器按 0 处理 ⇒「进度在走、完全没声音」。
+ * 必须在 merge（每次 rehydrate 都会调用）里补齐。
+ */
+describe('同版本老存档（version 2 但缺新字段）在 merge 时补齐', () => {
+  const oldMetronome = { enabled: false, bpm: 100, beatsPerMeasure: 4, sound: true, flash: false }
+
+  it('mergePersistedState：缺 accompanimentVolume ⇒ 补 60，风格补 swing', () => {
+    const merged = mergePersistedState({ metronome: oldMetronome }, useAppStore.getState())
+    expect(merged.metronome.accompanimentVolume).toBe(60)
+    expect(merged.metronome.accompanimentEnabled).toBe(false)
+    expect(merged.metronome.accompanimentStyle).toBe('swing')
+    // 老存档里已有的值必须保留
+    expect(merged.metronome.bpm).toBe(100)
+  })
+
+  it('显式音量 0 必须保留（用户主动静音，不许被「修」成 60）', () => {
+    const merged = mergePersistedState(
+      { metronome: { ...oldMetronome, accompanimentVolume: 0 } },
+      useAppStore.getState()
+    )
+    expect(merged.metronome.accompanimentVolume).toBe(0)
+  })
+
+  it('端到端：version 2 的老 blob rehydrate 后伴奏音量可用', async () => {
+    ls().setItem(KEY, JSON.stringify({ state: { metronome: oldMetronome }, version: 2 }))
+    await useAppStore.persist.rehydrate()
+    const metronome = useAppStore.getState().metronome
+    expect(metronome.accompanimentVolume).toBe(60)
+    expect(metronome.accompanimentStyle).toBe('swing')
+    expect(metronome.bpm).toBe(100)
   })
 })

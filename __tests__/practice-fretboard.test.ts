@@ -232,6 +232,74 @@ describe('找音练习：弦的启用/禁用', () => {
   })
 })
 
+/**
+ * 把位限制在**经典皮肤**上的画法。
+ *
+ * 真出过的 bug：范围外用 `opacity-20` 整格压暗，而经典指板的竖线是「每个格子自己的
+ * border-right」⇒ 限制 5–8 品时，第 5 品左边那条线属于第 4 品格子、跟着一起淡掉，
+ * 用户看到的是「5–8 品缺左边线」。
+ * 现在的口径：范围外只压文字/底色（`fret-cell--zone-out`，不动边框），
+ * 范围两端由 `--zone-start`（首格左边框）/ `--zone-end`（末格右边框）补亮线。
+ */
+describe('把位限制：锁定区与两端亮线（经典皮肤）', () => {
+  const zone = (start: number, size: number) => {
+    const state = useAppStore.getState()
+    useAppStore.setState({
+      activeTab: 'practice',
+      isPlaying: false,
+      practice: { ...state.practice, fretZoneEnabled: true, fretZoneStart: start, fretZoneSize: size },
+    })
+  }
+  const cellAt = (p: ReturnType<typeof mount>, s: number, f: number) =>
+    p.container.querySelector(`button[data-position="${s}-${f}"]`) as HTMLButtonElement
+
+  it('5–8 品：首格补左边线、末格补右边线，其余格不补', () => {
+    zone(5, 4)
+    const p = mount({ selectedStrings: [1, 2, 3, 4, 5, 6] })
+    expect(cellAt(p, 0, 5).className).toContain('fret-cell--zone-start')
+    expect(cellAt(p, 0, 8).className).toContain('fret-cell--zone-end')
+    expect(cellAt(p, 0, 6).className).not.toContain('fret-cell--zone-start')
+    expect(cellAt(p, 0, 9).className).not.toContain('fret-cell--zone-end')
+    p.unmount()
+  })
+
+  it('范围外压暗但**不用 opacity**（避免把格线一起抹掉）', () => {
+    zone(5, 4)
+    const p = mount({ selectedStrings: [1, 2, 3, 4, 5, 6] })
+    for (const f of [0, 4, 9, 15]) {
+      const cls = cellAt(p, 0, f).className
+      expect(cls, `${f} 品应收进锁定区`).toContain('fret-cell--zone-out')
+      expect(cls, `${f} 品不得整格半透明`).not.toContain('opacity-20')
+    }
+    expect(cellAt(p, 0, 5).className).not.toContain('fret-cell--zone-out')
+    p.unmount()
+  })
+
+  it('从 0 品起（含空弦）：不画左边线（琴枕那条线已经存在）', () => {
+    zone(0, 5)
+    const p = mount({ selectedStrings: [1, 2, 3, 4, 5, 6] })
+    expect(cellAt(p, 0, 0).className).not.toContain('fret-cell--zone-start')
+    expect(cellAt(p, 0, 0).className).not.toContain('fret-cell--zone-out')
+    expect(cellAt(p, 0, 4).className).toContain('fret-cell--zone-end')
+    expect(cellAt(p, 0, 5).className).toContain('fret-cell--zone-out')
+    p.unmount()
+  })
+
+  it('data-zone：范围内 in / 范围外 out / 关闭时无', () => {
+    zone(5, 4)
+    const p = mount({ selectedStrings: [1, 2, 3, 4, 5, 6] })
+    expect(cellAt(p, 0, 5).dataset.zone).toBe('in')
+    expect(cellAt(p, 0, 4).dataset.zone).toBe('out')
+    const state = useAppStore.getState()
+    act(() => {
+      useAppStore.setState({ practice: { ...state.practice, fretZoneEnabled: false } })
+    })
+    p.rerender({})
+    expect(cellAt(p, 0, 5).dataset.zone).toBeUndefined()
+    p.unmount()
+  })
+})
+
 describe('重渲染', () => {
   it('highlightedFrets 变化后对应按钮高亮（不与其它品混）', () => {
     const p = mount({ showAllNotes: false })

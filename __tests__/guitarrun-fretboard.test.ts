@@ -605,3 +605,49 @@ describe('🚨 GuitarRun 皮肤：单音全指板的提示格要能区分', () =
     expect(p.classesOf(p.cellAt(2, 9))).not.toContain('gr-cell--prompt')
   })
 })
+
+/**
+ * 把位限制的可视化。
+ *
+ * 真出过的 bug：只把 `role === 'muted'` 的格子压暗 ⇒ 题目外的格子本来就没有 role，
+ * 圆点皮肤上「范围外」一点变化都没有，用户实测「只有经典指板能看出锁定区」。
+ * 现在按 `zoneState` 给**整片**范围内/外上色（class 落在每个格子上）。
+ */
+describe('🚨 把位限制：两套圆点皮肤都要能看出锁定区', () => {
+  it('GuitarRun：范围外整格 zone-out，范围内 zone-in，关闭时都不加', () => {
+    setStore({ activeTab: 'practice', fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 3 })
+    const p = mount({ showAllNotes: false })
+    expect(p.classesOf(p.cellAt(5, 5))).toContain('gr-cell--zone-in')
+    expect(p.classesOf(p.cellAt(5, 5))).not.toContain('gr-cell--zone-out')
+    // 题目外的格子（role=none）也必须被压暗
+    expect(p.classesOf(p.cellAt(5, 0))).toContain('gr-cell--zone-out')
+    expect(p.cellAt(5, 0)!.dataset.zone).toBe('out')
+    act(() => setStore({ activeTab: 'practice', fretZoneEnabled: false }))
+    p.rerender({})
+    expect(p.classesOf(p.cellAt(5, 0))).not.toContain('gr-cell--zone-out')
+    expect(p.cellAt(5, 0)!.dataset.zone).toBeUndefined()
+  })
+
+  it('3D 琴颈：同样落 zone-out / zone-in', () => {
+    setStore({ activeTab: 'practice', fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 3 })
+    const p = mount({ skin: 'trainer', showAllNotes: false })
+    const cellAt = (s: number, f: number) =>
+      p.container.querySelector(`.ft-cell[data-string="${s}"][data-fret="${f}"]`) as HTMLElement
+    expect(cellAt(5, 5).className).toContain('ft-cell--zone-in')
+    expect(cellAt(5, 0).className).toContain('ft-cell--zone-out')
+    expect(cellAt(5, 0).dataset.zone).toBe('out')
+  })
+
+  it('练习停止时也显示（把位限制是范围提示，不依赖 isPlaying）', () => {
+    setStore({ activeTab: 'practice', isPlaying: false, fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 3 })
+    const p = mount({ showAllNotes: false })
+    expect(p.classesOf(p.cellAt(5, 0))).toContain('gr-cell--zone-out')
+  })
+
+  it('其它 tab（未开始练习）不加把位 class，避免「没在练也一片灰」', () => {
+    setStore({ activeTab: 'chord', isPlaying: false, fretZoneEnabled: true, fretZoneStart: 5, fretZoneSize: 3 })
+    const p = mount()
+    expect(p.classesOf(p.cellAt(5, 0))).not.toContain('gr-cell--zone-out')
+    expect(p.classesOf(p.cellAt(5, 5))).not.toContain('gr-cell--zone-in')
+  })
+})

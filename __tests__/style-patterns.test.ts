@@ -20,8 +20,12 @@ import {
   bassHitsAtBeat,
   hitOffsetSeconds,
   bassMidiForChord,
+  compHitsAtBeat,
+  chordMidiNotes,
+  COMP_BASE_MIDI,
   BASS_BASE_MIDI,
 } from '@/lib/style-patterns'
+import { JAM_TRACKS } from '@/lib/jam-tracks'
 import { TRANSLATIONS } from '@/lib/i18n'
 
 describe('风格表不变量', () => {
@@ -165,5 +169,116 @@ describe('bassMidiForChord', () => {
   it('非法根音返回 null（排程侧据此跳过该音）', () => {
     expect(bassMidiForChord({ root: 'H', type: 'Major' }, 'root')).toBeNull()
     expect(bassMidiForChord({ root: '', type: 'Major' }, 'root')).toBeNull()
+  })
+})
+
+/**
+ * 和弦铺底（comping）。
+ *
+ * 不加这一层时伴奏只有鼓 + 贝斯单音，中频是空的，用户实测「基本只听见鼓机」。
+ * 这里把「每个风格都必须有铺底 + 网格合法 + 音高来自当前和弦」钉住。
+ */
+describe('和弦铺底（comping）', () => {
+  it('每个风格都有铺底，且网格 / 力度 / 时值合法、同位置不重复', () => {
+    for (const style of STYLE_PATTERNS) {
+      expect(style.comp.length, `${style.id} 没有和弦铺底`).toBeGreaterThan(0)
+      for (const hit of style.comp) {
+        expect(hit.beat, `${style.id} comp beat 越界`).toBeGreaterThanOrEqual(0)
+        expect(hit.beat, `${style.id} comp beat 越界`).toBeLessThanOrEqual(3)
+        expect(hit.sub, `${style.id} comp sub 越界`).toBeGreaterThanOrEqual(0)
+        expect(hit.sub, `${style.id} comp sub 越界`).toBeLessThanOrEqual(3)
+        expect(hit.velocity, `${style.id} comp 力度`).toBeGreaterThan(0)
+        expect(hit.velocity, `${style.id} comp 力度`).toBeLessThanOrEqual(1)
+        expect(hit.lengthSubs, `${style.id} comp 时值`).toBeGreaterThanOrEqual(1)
+      }
+      const keys = style.comp.map((h) => `${h.beat}:${h.sub}`)
+      expect(new Set(keys).size, `${style.id} 有重复 comp 点`).toBe(keys.length)
+    }
+  })
+
+  it('摇摆风格的铺底同样只用 sub 0/2', () => {
+    for (const style of STYLE_PATTERNS.filter((p) => p.swing)) {
+      for (const hit of style.comp) expect([0, 2]).toContain(hit.sub)
+    }
+  })
+
+  it('compHitsAtBeat 只返回该拍', () => {
+    const rock = getStylePattern('rock')
+    expect(compHitsAtBeat(rock, 0).length).toBeGreaterThan(0)
+    expect(compHitsAtBeat(rock, 0).every((h) => h.beat === 0)).toBe(true)
+    // 拍号 > 4（6/8）时多出来的拍没有 hit，留给留白
+    expect(compHitsAtBeat(rock, 5)).toEqual([])
+  })
+
+  it('chordMidiNotes：三和弦 = C3 / E3 / G3 + 高八度根音，七和弦 4 个音', () => {
+    expect(chordMidiNotes({ root: 'C', type: 'Major' })).toEqual([
+      COMP_BASE_MIDI,
+      COMP_BASE_MIDI + 4,
+      COMP_BASE_MIDI + 7,
+      // 补高八度根音：3 个音挤在一个八度里就是「薄」
+      COMP_BASE_MIDI + 12,
+    ])
+    expect(chordMidiNotes({ root: 'C', type: 'maj7' })).toEqual([
+      COMP_BASE_MIDI,
+      COMP_BASE_MIDI + 4,
+      COMP_BASE_MIDI + 7,
+      COMP_BASE_MIDI + 11,
+    ])
+  })
+
+  it('chordMidiNotes：非法根音返回空数组（排程侧据此跳过铺底）', () => {
+    expect(chordMidiNotes({ root: 'H', type: 'Major' })).toEqual([])
+  })
+
+  it('铺底比贝斯高一个八度（两件乐器不挤在同频段）', () => {
+    expect(COMP_BASE_MIDI).toBe(BASS_BASE_MIDI + 12)
+  })
+
+  it('扫弦方向只有 down / up（缺省 = down）', () => {
+    for (const style of STYLE_PATTERNS) {
+      for (const hit of style.comp) {
+        expect(['down', 'up', undefined], `${style.id} comp 方向非法`).toContain(hit.direction)
+      }
+    }
+  })
+})
+
+/**
+ * 风格扩充（借鉴 JammLab 的风格库）：Jazz Waltz（3/4）、Blues（shuffle）、Latin。
+ * 新增风格只要 pattern 合法就会被排程器直接播放，所以这三条不变量必须钉住。
+ */
+describe('新增风格：Jazz Waltz / Blues / Latin', () => {
+  it('三种新风格都在可选列表里，且有中文名', () => {
+    for (const id of ['jazz_waltz', 'blues', 'latin'] as const) {
+      expect(ACCOMPANIMENT_STYLE_IDS).toContain(id)
+      const style = getStylePattern(id)
+      expect(style.id).toBe(id)
+      expect(style.comp.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('Jazz Waltz 只用到 3 拍（beat 0..2），不会把 4/4 groove 塞进 3/4', () => {
+    const waltz = getStylePattern('jazz_waltz')
+    for (const hit of [...waltz.drum, ...waltz.bass, ...waltz.comp]) {
+      expect(hit.beat, `jazz_waltz 出现了第 ${hit.beat + 1} 拍`).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('Blues 是 shuffle（swing=true）且只用 sub 0/2；Latin 是直音', () => {
+    const blues = getStylePattern('blues')
+    expect(blues.swing).toBe(true)
+    for (const hit of [...blues.drum, ...blues.bass, ...blues.comp]) {
+      expect([0, 2]).toContain(hit.sub)
+    }
+    expect(getStylePattern('latin').swing).toBe(false)
+  })
+
+  it('每种风格在曲库里至少有一首曲目（否则界面上试不到）', () => {
+    for (const style of STYLE_PATTERNS) {
+      expect(
+        JAM_TRACKS.filter((t) => t.style === style.id).length,
+        `${style.id} 没有曲目`
+      ).toBeGreaterThan(0)
+    }
   })
 })

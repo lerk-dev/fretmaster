@@ -14,7 +14,7 @@
  * 「有颜色、没音级」。
  */
 import { CHORD_TYPES, INTERVALS } from '@/lib/page-theory-data'
-import { getNoteIndex, normalizeChordType } from '@/lib/page-theory-functions'
+import { getNoteDegreeInChord, getNoteIndex, normalizeChordType } from '@/lib/page-theory-functions'
 import { requiresPlaying, type ThreeNpsPreviewKind } from '@/lib/fretboard-cell-role'
 
 /**
@@ -138,12 +138,17 @@ export function getNoteButtonColor(
         : "bg-red-500 text-white fret-feedback-wrong"
     }
 
-    // 限制练习 - 5品区: 品区外置灰（练习中生效，引导用户在品区内演奏）
-    if (isPlaying && fretZoneEnabled) {
+    // 限制练习 - 5品区: 品区外置灰（引导用户在品区内演奏）
+    // 🚨 这里**不能**再用 `opacity-20`：经典皮肤的竖线是「每个格子自己的 border-right」，
+    //    整格半透明会把「范围起点左侧那条线」一起抹掉 —— 5–8 品时第 5 品左边缺一条线
+    //    （用户实测）。压暗改为只改文字颜色 + 淡灰底（`.fret-cell--zone-out`，见 app/globals.css），
+    //    格线保持原样；范围两端由 `practice-fretboard` 补 `.fret-cell--zone-start/--end` 亮线。
+    //    与真相源 `zoneState` 同口径：找音练习停止时也要显示锁定区。
+    if ((isPlaying || activeTab === 'practice') && fretZoneEnabled) {
       const minFret = fretZoneStart
       const maxFret = Math.min(fretCount, fretZoneStart + fretZoneSize - 1)
       if (fret < minFret || fret > maxFret) {
-        return "opacity-20 cursor-not-allowed hover:bg-transparent"
+        return "fret-cell--zone-out cursor-not-allowed hover:bg-transparent"
       }
     }
 
@@ -372,6 +377,28 @@ export function getNoteButtonColor(
 
       // 其他和弦音用柔和的绿色
       return "bg-emerald-400/50 text-white"
+    }
+
+    // Jam 即兴伴奏：根音红 / 和弦音橙 / 调内色彩音蓝 / 调外经过音灰。
+    // 与真相源 `resolveBaseRole` 的 jam 分支同源；停止时也显示（不受 isPlaying 门禁）。
+    if (activeTab === "jam") {
+      const chord = chordExerciseTargetChord
+      if (!chord) return "hover:bg-muted/50"
+      const noteIdx = getNoteIndex(note)
+      const rootIdx = getNoteIndex(chord.root)
+      const chordDegree = getNoteDegreeInChord(note, chord.root, chord.type)
+      if (chordDegree) {
+        // 借用和弦的音可能不在调内，但根音/和弦音仍按和弦语义上色
+        return noteIdx === rootIdx
+          ? "bg-red-500/70 text-white"
+          : "bg-orange-400/70 text-white"
+      }
+      const keyIdx = getNoteIndex(scaleKey)
+      const interval = keyIdx < 0 ? -1 : (noteIdx - keyIdx + 12) % 12
+      if (interval >= 0 && selectedScale.notes.includes(interval)) {
+        return "bg-sky-500/30 text-sky-50"
+      }
+      return "opacity-25 hover:bg-muted/50"
     }
 
     // 默认返回 hover 效果样式
