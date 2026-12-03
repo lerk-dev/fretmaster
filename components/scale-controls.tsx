@@ -86,6 +86,9 @@ interface ScaleControlsProps {
   /** 已选音阶（至少一个） */
   selectedScales: typeof SCALE_MODES.basic
   onSelectedScalesChange: (v: typeof SCALE_MODES.basic) => void
+  /** 多选时的换音阶方式：随机抽取 / 按顺序轮换 */
+  scalePickerMode: 'random' | 'sequential'
+  onScalePickerModeChange: (v: 'random' | 'sequential') => void
   /** 一弦三音（3NPS）是否生效（选了 3nps 序列且至少有一个七声音阶） */
   threeNpsActive: boolean
   /**
@@ -130,6 +133,8 @@ export const ScaleControls = memo(function ScaleControls({
   onScalePracticeSequenceChange,
   selectedScales,
   onSelectedScalesChange,
+  scalePickerMode,
+  onScalePickerModeChange,
   threeNpsActive,
   threeNpsPositions,
   threeNpsSelectedIndex,
@@ -324,6 +329,23 @@ export const ScaleControls = memo(function ScaleControls({
           {language === 'zh-CN' ? categoryOption.titleZh : categoryOption.titleEn}
           <span className="ml-1 text-3xs text-muted-foreground/70">({t('multi_select_hint')})</span>
         </div>
+        {/* 多选才有「换音阶方式」可言：只勾了一条时两种模式等价，不显示减少噪音 */}
+        {selectedScales.length > 1 && (
+          <div className="flex items-center gap-1" data-testid="scale-picker-mode">
+            {(['random', 'sequential'] as const).map((mode) => (
+              <Button
+                key={mode}
+                variant={scalePickerMode === mode ? 'default' : 'outline'}
+                size="sm"
+                className="h-6 px-1.5 text-3xs"
+                title={mode === 'random' ? t('scale_picker_random_hint') : t('scale_picker_sequential_hint')}
+                onClick={() => onScalePickerModeChange(mode)}
+              >
+                {mode === 'random' ? t('scale_picker_random') : t('scale_picker_sequential')}
+              </Button>
+            ))}
+          </div>
+        )}
       </div>
       <div className="flex flex-wrap gap-1">
         {SCALE_MODES[resolvedCategory].map((scale) => (

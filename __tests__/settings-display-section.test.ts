@@ -38,6 +38,7 @@ const DEFAULT_SYMBOLS: ChordSymbolSettings = {
   useUnicode: false,
   useJazzNotation: false,
   sevenFlatNineScaleChoice: 'altered',
+  majorSeventhSymbol: 'maj7',
 }
 
 type Props = Record<string, unknown>
@@ -74,6 +75,8 @@ function mount(props: Props = {}, lang: 'zh-CN' | 'en' = 'zh-CN') {
     onShowAccuracyChange: track('showAccuracy'),
     showTimer: false,
     onShowTimerChange: track('showTimer'),
+    confirmTabSwitchWhilePlaying: true,
+    onConfirmTabSwitchWhilePlayingChange: track('confirmTabSwitch'),
     ...props,
   }
   const container = document.createElement('div')
@@ -738,6 +741,26 @@ describe('练习状态显示开关（正确率 / 倒计时）', () => {
     const timer = p.container.querySelector(`[aria-label="${tZh('show_timer')}"]`) as HTMLElement
     p.click(timer)
     expect(p.calls.showTimer).toEqual([false])
+    p.unmount()
+  })
+})
+
+/**
+ * 练习中切页面确认开关：默认**开**（保护默认开启），关掉后回传 false。
+ * 它与上面两个「默认关」的徽章开关方向相反 —— 写反了会让防误触功能静默消失。
+ */
+describe('练习中切页面确认开关', () => {
+  it('默认打开，点击回传 false', () => {
+    const p = mount()
+    const label = tZh('settings_confirm_tab_switch')
+    expect(p.text()).toContain(label)
+    expect(p.text()).toContain(tZh('settings_confirm_tab_switch_desc'))
+
+    const sw = p.container.querySelector(`[aria-label="${label}"]`) as HTMLElement | null
+    expect(sw, '应渲染「练习中切换页面前确认」开关').toBeTruthy()
+    expect(sw!.getAttribute('aria-checked')).toBe('true')
+    p.click(sw!)
+    expect(p.calls.confirmTabSwitch).toEqual([false])
     p.unmount()
   })
 })

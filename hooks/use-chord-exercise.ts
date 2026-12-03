@@ -21,7 +21,7 @@ export function useChordExercise() {
   const [chordExerciseRoot, setChordExerciseRoot] = useState<string>("C")
   const [chordExerciseTypes, setChordExerciseTypes] = useState<string[]>(["Major"])
   const [chordExerciseLevel, setChordExerciseLevel] = useState<string>("single_chord_tones_root")
-  const [chordExerciseOrder, setChordExerciseOrder] = useState<"asc" | "desc" | "random">("asc")
+  const [chordExerciseOrder, setChordExerciseOrder] = useState<"asc" | "desc" | "up_down" | "random">("asc")
   const [chordExerciseBass, setChordExerciseBass] = useState<string>("root")
   const [showChordExerciseFretboard, setShowChordExerciseFretboard] = useState(false)
   const [chordExerciseCurrentStep, setChordExerciseCurrentStep] = useState(0)

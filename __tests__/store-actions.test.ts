@@ -173,7 +173,7 @@ const CASES: Case[] = [
   // ---- 练习设置
   { label: 'setPracticeTime → practice.practiceTime', call: () => S().setPracticeTime(600), changed: [{ path: 'practice.practiceTime', to: 600 }] },
   { label: 'setFretCount → practice.fretCount', call: () => S().setFretCount(20), changed: [{ path: 'practice.fretCount', to: 20 }] },
-  { label: 'setAutoNextDelay → practice.autoNextDelay', call: () => S().setAutoNextDelay(2), changed: [{ path: 'practice.autoNextDelay', to: 2 }] },
+  { label: 'setPitchFindingTime → practice.pitchFindingTime', call: () => S().setPitchFindingTime(3), changed: [{ path: 'practice.pitchFindingTime', to: 3 }] },
   { label: 'setCooldownEnabled → practice.cooldownEnabled', call: () => S().setCooldownEnabled(true), changed: [{ path: 'practice.cooldownEnabled', to: true }] },
   { label: 'setCooldownDuration → practice.cooldownDuration', call: () => S().setCooldownDuration(500), changed: [{ path: 'practice.cooldownDuration', to: 500 }] },
   { label: 'setReferenceFrequency → practice.referenceFrequency', call: () => S().setReferenceFrequency(442), changed: [{ path: 'practice.referenceFrequency', to: 442 }] },

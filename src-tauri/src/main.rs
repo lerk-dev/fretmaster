@@ -77,6 +77,7 @@ fn main() {
             fretmaster::commands::get_buffer_size,
             fretmaster::commands::clear_buffer,
             fretmaster::commands::set_pitch_threshold,
+            fretmaster::commands::set_analysis_window,
             fretmaster::commands::get_audio_level,
             fretmaster::commands::set_gain,
             fretmaster::commands::get_gain,

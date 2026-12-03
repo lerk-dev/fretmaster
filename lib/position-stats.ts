@@ -59,6 +59,29 @@ export function getPositionWeight(instrument: string, stringIndex: number, fret:
   return 1 + 2.5 * (1 - accuracy)
 }
 
+/**
+ * 掌握度最差的位置（答过至少 `minAttempts` 次），供练习小结给出「下阶段建议」。
+ *
+ * `minAttempts` 默认 1：一次练习里同一位置常常只答一次，门槛设 2 会让建议永远为空。
+ * 排序：正确率升序 → 次数降序（同样差时，练得多的更值得说）。
+ * 只读缓存、不触发 IO：小结弹窗是同步渲染的。
+ */
+export function getWeakPositions(
+  instrument: string,
+  limit = 3,
+  minAttempts = 1
+): PositionStatRecord[] {
+  const prefix = `${instrument}|`
+  const rows: PositionStatRecord[] = []
+  cache.forEach((record, key) => {
+    if (!key.startsWith(prefix) || record.total < minAttempts) return
+    rows.push(record)
+  })
+  return rows
+    .sort((a, b) => a.correct / a.total - b.correct / b.total || b.total - a.total)
+    .slice(0, limit)
+}
+
 export function recordPositionResult(instrument: string, stringIndex: number, fret: number, correct: boolean) {
   const key = keyOf(instrument, stringIndex, fret)
   const existing = cache.get(key) ?? {

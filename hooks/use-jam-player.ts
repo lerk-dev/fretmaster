@@ -10,11 +10,13 @@ import {
   compHitsAtBeat,
   hitOffsetSeconds,
   bassMidiForChord,
-  chordMidiNotes,
+  voiceLeadChordNotes,
 } from '@/lib/style-patterns'
 import { scheduleDrumHit, scheduleBassNote, scheduleChordComp, scheduleClickTone } from '@/lib/backing-audio'
 import { ensureGuitarSamples } from '@/lib/guitar-sound'
 import { createJamBus, type JamBus } from '@/lib/jam-bus'
+import { applySelectedOutputDevice } from '@/lib/audio-output'
+import { isJamPartAudible } from '@/lib/jam-mixer'
 import { buildJamChords, jamTotalBars, jamChordIndexAtBar, jamBarDurationSeconds } from '@/lib/jam-progression'
 import { publishJamClock } from '@/lib/jam-clock'
 import type { JamTrack } from '@/lib/jam-tracks'
@@ -40,6 +42,8 @@ export interface JamPlayerOptions {
   volume: number
   /** 各声部开关（借鉴 JammLab：想自己弹的那一轨可以静音） */
   parts: JamParts
+  /** 单独试听的声部；null = 不 solo。见 lib/jam-mixer.ts 的判定规则 */
+  soloPart?: JamPart | null
   /** 非循环模式播完时通知页面把 playing 置 false */
   onEnded?: () => void
 }
@@ -91,6 +95,7 @@ export function useJamPlayer({
   loop,
   volume,
   parts,
+  soloPart = null,
   onEnded,
 }: JamPlayerOptions): JamPlayerControls {
   // ── 实时值镜像（只经 ref 读取，避免拖动 BPM / 换调时重启时钟） ──────────────
@@ -101,6 +106,7 @@ export function useJamPlayer({
   const loopRef = useRef(loop)
   const volumeRef = useRef(volume)
   const partsRef = useRef(parts)
+  const soloPartRef = useRef<JamPart | null>(soloPart)
   const onEndedRef = useRef(onEnded)
   useEffect(() => {
     trackRef.current = track
@@ -110,6 +116,7 @@ export function useJamPlayer({
     loopRef.current = loop
     volumeRef.current = Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : 0
     partsRef.current = parts
+    soloPartRef.current = soloPart
     onEndedRef.current = onEnded
   })
 
@@ -124,6 +131,19 @@ export function useJamPlayer({
    * 就是用户说的「单薄」。创建失败为 null，此时退回直连。
    */
   const busRef = useRef<JamBus | null>(null)
+  /**
+   * Voice leading 缓存：`{ key: 'C|maj7', notes: [...] }`。
+   * 同一和弦内复用同一组音（不能每拍重算，否则 voicing 会跳来跳去）。
+   */
+  const chordVoicingRef = useRef<{ key: string; notes: number[] } | null>(null)
+  const chordNotesFor = useCallback((chord: { root: string; type: string }) => {
+    const key = `${chord.root}|${chord.type}`
+    if (chordVoicingRef.current?.key !== key) {
+      const notes = voiceLeadChordNotes(chord, chordVoicingRef.current?.notes ?? null)
+      chordVoicingRef.current = { key, notes }
+    }
+    return chordVoicingRef.current.notes
+  }, [])
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pendingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
 
@@ -179,6 +199,8 @@ export function useJamPlayer({
   const stop = useCallback(() => {
     barRef.current = 0
     beatRef.current = 0
+    // 换曲/停止后重新从「无上一个和弦」开始，避免拿上一首的 voicing 去连
+    chordVoicingRef.current = null
     clearPendingTimers()
     const current = trackRef.current
     publishJamClock({
@@ -197,6 +219,8 @@ export function useJamPlayer({
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
         const AudioCtx = getAudioContextClass()
         audioCtxRef.current = new AudioCtx()
+        // 接上全局输出设备选择：伴奏从扬声器出来会被麦克风拾到（戴耳机练时尤其要改）
+        void applySelectedOutputDevice(audioCtxRef.current)
         busRef.current = createJamBus(audioCtxRef.current)
       }
       const ctx = audioCtxRef.current
@@ -236,15 +260,17 @@ export function useJamPlayer({
       const beatDuration = 60 / (bpmRef.current || currentTrack.bpm)
       const master = volumeRef.current / 100
       const parts = partsRef.current
+      // solo 生效时只有该声部出声（判定见 lib/jam-mixer.ts，四个分支共用同一判据）
+      const solo = soloPartRef.current
       // 有总线就都进总线（压缩 + 混响 = 饱满）；没有就直连 destination
       const bus = busRef.current?.input ?? ctx.destination
       try {
         // 节拍器与和弦无关，放在最前面（没有和弦也要有 click）
-        if (parts.click && master > 0) {
+        if (isJamPartAudible(parts, solo, 'click') && master > 0) {
           // click 不串混响：节拍器要「干、准」，糊了反而听不清拍点
           scheduleClickTone(ctx, when, beatInBar === 0, master)
         }
-        if (parts.drums) {
+        if (isJamPartAudible(parts, solo, 'drums')) {
           for (const hit of drumHitsAtBeat(style, beatInBar)) {
             scheduleDrumHit(
               ctx,
@@ -257,7 +283,7 @@ export function useJamPlayer({
           }
         }
         if (!chord) return
-        if (parts.bass) {
+        if (isJamPartAudible(parts, solo, 'bass')) {
           for (const hit of bassHitsAtBeat(style, beatInBar)) {
             const midi = bassMidiForChord(chord, hit.tone, hit.octave)
             if (midi === null) continue
@@ -273,8 +299,9 @@ export function useJamPlayer({
           }
         }
         // 和弦铺底：鼓 + 贝斯之外的和声层（没有它中频是空的，伴奏听起来「非常单薄」）
-        if (!parts.comp) return
-        const chordNotes = chordMidiNotes(chord)
+        if (!isJamPartAudible(parts, solo, 'comp')) return
+        // chordNotes 由 voice leading 决定：同一和弦内不变，换和弦时与上一组就近连接
+        const chordNotes = chordNotesFor(chord)
         if (chordNotes.length === 0) return
         for (const hit of compHitsAtBeat(style, beatInBar)) {
           scheduleChordComp(
@@ -370,6 +397,8 @@ export function useJamPlayer({
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
         const AudioCtx = getAudioContextClass()
         audioCtxRef.current = new AudioCtx()
+        // 接上全局输出设备选择：伴奏从扬声器出来会被麦克风拾到（戴耳机练时尤其要改）
+        void applySelectedOutputDevice(audioCtxRef.current)
         busRef.current = createJamBus(audioCtxRef.current)
       }
       const ctx = audioCtxRef.current
@@ -401,7 +430,7 @@ export function useJamPlayer({
     }
     // 🚨 刻意不把 key / bpm / loop / volume 放进 deps：它们只经 ref 读取，
     // 放进 deps 会让每次调节都重启时钟（相位跳变）。
-  }, [playing, track, bpmValid, clearPendingTimers])
+  }, [playing, track, bpmValid, clearPendingTimers, chordNotesFor])
 
   // 卸载时兜底释放（与「是否播放」无关）
   useEffect(() => {

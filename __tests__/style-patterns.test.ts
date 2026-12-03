@@ -27,6 +27,7 @@ import {
   BASS_BASE_MIDI,
 } from '@/lib/style-patterns'
 import { JAM_TRACKS } from '@/lib/jam-tracks'
+import { voiceLeadChordNotes } from '@/lib/style-patterns'
 import { TRANSLATIONS } from '@/lib/i18n'
 
 describe('风格表不变量', () => {
@@ -241,6 +242,36 @@ describe('和弦铺底（comping）', () => {
         expect(['down', 'up', undefined], `${style.id} comp 方向非法`).toContain(hit.direction)
       }
     }
+  })
+
+  /**
+   * Voice leading（借鉴 Solo 3.0 PlaybackVoicings）：换和弦时声部要「流过去」，
+   * 而不是整体平移 —— 这是和声听起来专业/不突兀的关键。
+   */
+  describe('voiceLeadChordNotes', () => {
+    it('没有上一个和弦时退化为 chordMidiNotes（首小节不受影响）', () => {
+      const c = chordMidiNotes({ root: 'C', type: 'Major' })
+      expect(voiceLeadChordNotes({ root: 'C', type: 'Major' }, null)).toEqual(c)
+    })
+
+    it('C → F：每个声部移动 ≤ 2 半音，且都是 F 和弦音（F/A/C）', () => {
+      const c = chordMidiNotes({ root: 'C', type: 'Major' })
+      const f = voiceLeadChordNotes({ root: 'F', type: 'Major' }, c)
+      expect(f).toHaveLength(4)
+      for (const note of f) expect([5, 9, 0]).toContain(((note % 12) + 12) % 12)
+      const moves = f.map((note, i) => Math.abs(note - c[i]))
+      expect(Math.max(...moves)).toBeLessThanOrEqual(2)
+    })
+
+    it('不产生重复音（四个声部各占一个音高）', () => {
+      const c = chordMidiNotes({ root: 'C', type: 'maj7' })
+      const g = voiceLeadChordNotes({ root: 'G', type: '7' }, c)
+      expect(new Set(g).size).toBe(g.length)
+    })
+
+    it('非法根音退回空数组（不抛错）', () => {
+      expect(voiceLeadChordNotes({ root: 'X', type: 'Major' }, [48, 52, 55, 60])).toEqual([])
+    })
   })
 })
 

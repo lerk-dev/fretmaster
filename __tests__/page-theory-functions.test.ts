@@ -610,6 +610,10 @@ describe('generateChordSequence', () => {
     const rnd = generateChordSequence('C', 'Major', L3, 'random', 'root')
     expect([...rnd].sort()).toEqual(['1', '3', '5'])
   })
+
+  it('up_down：上行到顶再折返，顶点不重复（Solo 的 Up & Down）', () => {
+    expect(generateChordSequence('C', 'Major', L3, 'up_down', 'root')).toEqual(['1', '3', '5', '3', '1'])
+  })
 })
 
 // ------------------------------------------------ 和弦音级（未知等级 / bebop 经过音）

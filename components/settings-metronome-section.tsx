@@ -138,6 +138,10 @@ export function SettingsMetronomeSection({
         <span className="text-sm text-muted-foreground">{t('metronome_visualize')}</span>
         <Switch checked={visualize} onCheckedChange={onVisualizeChange} />
       </div>
+      {/* 串音提示：节拍器是**持续**出声的，从外放出来会一直串进麦克风（比回放更容易踩） */}
+      {enabled && sound && (
+        <p className="text-xs text-muted-foreground/60">{t('metronome_bleed_hint')}</p>
+      )}
       </AccordionContent>
     </AccordionItem>
   )

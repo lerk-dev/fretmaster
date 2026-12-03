@@ -16,7 +16,7 @@
  * 另有一条「设置没变时必须用预览」的反向钉子 —— 修复不能退化成「每次都重新出题」
  * （那样用户看到的下一题预览与实际出的题就不一致了）。
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -25,6 +25,7 @@ import { createTranslator } from '@/lib/i18n'
 import { SCALE_MODES } from '@/lib/page-theory-data'
 import { generateScaleSequence, getNoteIndex } from '@/lib/page-theory-functions'
 import { buildThreeNpsPositions } from '@/lib/three-notes-per-string'
+import { DEFAULT_SCALE_PRACTICE, useAppStore } from '@/lib/store'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -54,6 +55,12 @@ function mount() {
   mounted.push(unmount)
   return { unmount }
 }
+
+// hook 现在从 store 的 scalePractice 取初值、并在改动时写回（审计 B6），
+// 所以测试之间必须把切片归零，否则上一条用例的方向/随机调会泄漏到下一条。
+beforeEach(() => {
+  useAppStore.setState({ scalePractice: { ...DEFAULT_SCALE_PRACTICE } })
+})
 
 afterEach(() => {
   for (const u of mounted.splice(0)) { try { u() } catch { /* 已拆过 */ } }

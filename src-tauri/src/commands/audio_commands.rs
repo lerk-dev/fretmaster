@@ -126,6 +126,17 @@ pub async fn set_pitch_threshold(
     Ok(())
 }
 
+/// 设置音高检测的分析窗（采样点数）。由前端按乐器下发，口径与 Web 端
+/// `lib/pitch-detection.ts` 的 `resolveAnalysisWindowSize` 一致。
+#[tauri::command]
+pub async fn set_analysis_window(
+    state: State<'_, AppState>,
+    size: usize,
+) -> Result<(), String> {
+    let mut pipeline = state.inner().pipeline.lock();
+    pipeline.set_analysis_window(size)
+}
+
 #[tauri::command]
 pub async fn get_audio_level(state: State<'_, AppState>) -> Result<AudioLevelInfo, String> {
     let mut pipeline = state.inner().pipeline.lock();

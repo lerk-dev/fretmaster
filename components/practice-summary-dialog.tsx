@@ -3,6 +3,7 @@
 // 练习总结对话框（从 app/page.tsx 抽出，内容未改动）
 
 import { Button } from '@/components/ui/button'
+import type { PositionStatRecord } from '@/lib/position-stats'
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,11 @@ export interface PracticeSummaryData {
   correct: number
   total: number
   duration: number
+  /**
+   * 下阶段建议：掌握度最差的位置（仅找音练习会填）。
+   * 省略 = 不渲染该区块（其它练习 tab 行为不变）。
+   */
+  weakPositions?: PositionStatRecord[]
 }
 
 /**
@@ -109,6 +115,25 @@ export function PracticeSummaryDialog({
         {answerSpeedPerMinute(data.total, data.duration) !== null && (
           <div className="text-center text-sm text-muted-foreground mb-2" data-testid="practice-summary-speed">
             {t('practice_summary_speed')}: {answerSpeedPerMinute(data.total, data.duration)}
+          </div>
+        )}
+        {data.weakPositions && data.weakPositions.length > 0 && (
+          <div
+            className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 mb-2"
+            data-testid="practice-summary-weak"
+          >
+            <div className="text-xs font-medium mb-1">{t('practice_summary_weak_title')}</div>
+            <ul className="space-y-0.5">
+              {data.weakPositions.map((p) => (
+                <li key={`${p.stringIndex}-${p.fret}`} className="text-xs text-muted-foreground">
+                  {t('practice_summary_weak_item')
+                    .replace('{string}', String(p.stringIndex + 1))
+                    .replace('{fret}', String(p.fret))
+                    .replace('{accuracy}', String(Math.round((p.correct / p.total) * 100)))}
+                </li>
+              ))}
+            </ul>
+            <p className="text-2xs text-muted-foreground mt-1.5">{t('practice_summary_weak_hint')}</p>
           </div>
         )}
         <div className="flex gap-3">

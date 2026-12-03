@@ -440,6 +440,8 @@ export const ChordProgressionControls = memo(function ChordProgressionControls({
           {t('accompaniment_half_speed')}
         </Label>
       </div>
+      {/* 串音提示：伴奏与外放同一条物理事实，写成提示而不是隐式行为 */}
+      <p className="w-full text-2xs text-muted-foreground/60">{t('metronome_bleed_hint')}</p>
     </div>
   )}
 

@@ -235,6 +235,33 @@ describe('persist：真实 localStorage 上的落盘 / 白名单 / 版本迁移'
     expect(useAppStore.getState().practice.referenceFrequency).toBe(442)
   })
 
+  it('🚨 同版本老存档缺新字段：practice / user 必须逐字段补默认（不是整体替换）', async () => {
+    // 这是最容易静默出错的场景：新字段是后来加的，但 version 没变 ⇒ 不走 migrate。
+    // 以前 merge 只深合并 audio/metronome，practice/user 被整体替换 ⇒
+    // agcEnabled 变 undefined（UI 显示「关」而后端默认开）、fretZoneStart 变 NaN（「点了开始没题」）。
+    ls().setItem(KEY, JSON.stringify({
+      state: {
+        practice: { referenceFrequency: 442 },
+        user: { language: 'en' },
+      },
+      version: 2,
+    }))
+
+    await useAppStore.persist.rehydrate()
+    const s = useAppStore.getState()
+
+    // 存档里有的值保留
+    expect(s.practice.referenceFrequency).toBe(442)
+    expect(s.user.language).toBe('en')
+    // 存档里没有的字段补默认（且类型正确，不是 undefined）
+    expect(typeof s.practice.practiceTime).toBe('number')
+    expect(typeof s.practice.fretZoneStart).toBe('number')
+    expect(typeof s.practice.fretZoneSize).toBe('number')
+    expect(typeof s.practice.weaknessWeightedEnabled).toBe('boolean')
+    expect(typeof s.user.agcEnabled).toBe('boolean')
+    expect(typeof s.user.showAccuracy).toBe('boolean')
+  })
+
   it('老版本 blob（version:1）在 rehydrate 时走 migrate：旧等级 id 被改写', async () => {
     ls().setItem(KEY, JSON.stringify({
       state: { chordProgression: { selectedLevelId: 'voice_led_voice_led_structure_1' } },
@@ -365,5 +392,52 @@ describe('同版本老存档（version 2 但缺新字段）在 merge 时补齐',
     expect(metronome.accompanimentVolume).toBe(60)
     expect(metronome.accompanimentStyle).toBe('simple')
     expect(metronome.bpm).toBe(100)
+  })
+})
+
+describe('同版本老存档的音频（audio）字段补齐', () => {
+  /**
+   * 回归护栏：`audio` 之前完全没在 merge 里处理，默认的顶层浅合并会让老存档整体覆盖它，
+   * 新加字段变成 `undefined`。`practicePlaybackVolume` 若是 undefined，
+   * `setPracticePlaybackVolume` 会被 Number.isFinite 拦掉 ⇒ **回放静默无声**，
+   * 而界面一切正常。这类「不报错、只是没声音」的缺陷必须钉住。
+   */
+  const oldAudio = { micEnabled: true, useAudioWorklet: true, practicePlayback: true }
+
+  it('缺 practicePlaybackVolume ⇒ 补 0.5，缺输出设备 ⇒ 空串（系统默认）', () => {
+    const merged = mergePersistedState({ audio: oldAudio }, useAppStore.getState())
+    expect(merged.audio.practicePlaybackVolume).toBe(0.5)
+    expect(merged.audio.practicePlaybackOutputId).toBe('')
+    // 老存档里已有的值必须保留
+    expect(merged.audio.practicePlayback).toBe(true)
+    expect(merged.audio.micEnabled).toBe(true)
+  })
+
+  it('非法音量（NaN / 越界）被夹回 0..1', () => {
+    const nan = mergePersistedState(
+      { audio: { ...oldAudio, practicePlaybackVolume: Number.NaN } },
+      useAppStore.getState()
+    )
+    expect(nan.audio.practicePlaybackVolume).toBe(0.5)
+
+    const tooLoud = mergePersistedState(
+      { audio: { ...oldAudio, practicePlaybackVolume: 9 } },
+      useAppStore.getState()
+    )
+    expect(tooLoud.audio.practicePlaybackVolume).toBe(1)
+
+    const negative = mergePersistedState(
+      { audio: { ...oldAudio, practicePlaybackVolume: -3 } },
+      useAppStore.getState()
+    )
+    expect(negative.audio.practicePlaybackVolume).toBe(0)
+  })
+
+  it('已选输出设备必须保留（用户插回同一副耳机后设置仍有效）', () => {
+    const merged = mergePersistedState(
+      { audio: { ...oldAudio, practicePlaybackOutputId: 'spk-42' } },
+      useAppStore.getState()
+    )
+    expect(merged.audio.practicePlaybackOutputId).toBe('spk-42')
   })
 })

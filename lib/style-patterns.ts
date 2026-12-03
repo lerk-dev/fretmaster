@@ -464,3 +464,69 @@ export function chordMidiNotes(
   const voiced = tones.length < maxNotes ? [...tones, 12] : tones
   return voiced.map((semitone) => baseMidi + rootPc + semitone)
 }
+
+/** 铺底可用的音高范围（MIDI）：低于 E2 会越过采样下限，高于 E6 太尖 */
+const VOICING_LOW = 40
+const VOICING_HIGH = 88
+
+/** 一个和弦在三个八度内的全部候选音高（升序），供 voice leading 就近取用 */
+function chordPitchCandidates(
+  chord: { root: string; type: string },
+  baseMidi: number,
+  maxNotes: number
+): number[] {
+  const rootPc = getNoteIndex(chord.root)
+  if (rootPc < 0) return []
+  const def = CHORD_TYPES.find((t) => t.name === normalizeChordType(chord.type))
+  const intervals = (def?.intervals ?? [0, 4, 7]).slice(0, Math.max(1, maxNotes))
+  if (intervals.length < maxNotes) intervals.push(12)
+  const out: number[] = []
+  for (let octave = -1; octave <= 2; octave += 1) {
+    for (const semitone of intervals) {
+      const midi = baseMidi + rootPc + semitone + octave * 12
+      if (midi >= VOICING_LOW && midi <= VOICING_HIGH) out.push(midi)
+    }
+  }
+  return out.sort((a, b) => a - b)
+}
+
+/**
+ * Voice leading（借鉴 Solo 3.0 的 `PlaybackVoicings` / `VoicingLeader`）：
+ * 在当前和弦里选一组音，让每个声部都**尽量少移动**。
+ *
+ * 直接切和弦（如 C→F）时，四个音会整体跳 5 个半音，听感是「换了一块东西」；
+ * 就近连接后每个声部通常只动 1–2 个半音，和声是「流过去」的 —— 这是编曲感的关键。
+ *
+ * 规则（够用且可预测）：
+ * 1. 以 `prev` 的每个音为声部，在目标和弦的候选音高里找最近的、尚未被占用的音；
+ * 2. 结果升序返回（低音在前）；
+ * 3. 没有上一个和弦、或和弦非法时，退回 `chordMidiNotes`（首小节不受影响）。
+ */
+export function voiceLeadChordNotes(
+  chord: { root: string; type: string },
+  prev: readonly number[] | null | undefined,
+  baseMidi = COMP_BASE_MIDI,
+  maxNotes = 4
+): number[] {
+  const fallback = chordMidiNotes(chord, baseMidi, maxNotes)
+  if (!prev || prev.length === 0) return fallback
+  const candidates = chordPitchCandidates(chord, baseMidi, maxNotes)
+  if (candidates.length === 0) return fallback
+
+  const picked: number[] = []
+  for (const voice of prev) {
+    let best: number | null = null
+    for (const candidate of candidates) {
+      if (picked.includes(candidate)) continue
+      if (best === null || Math.abs(candidate - voice) < Math.abs(best - voice)) best = candidate
+    }
+    if (best !== null) picked.push(best)
+    if (picked.length >= maxNotes) break
+  }
+  // 声部数不足（理论上不会）时补齐，避免和弦少音
+  for (const note of fallback) {
+    if (picked.length >= maxNotes) break
+    if (!picked.includes(note)) picked.push(note)
+  }
+  return picked.sort((a, b) => a - b)
+}

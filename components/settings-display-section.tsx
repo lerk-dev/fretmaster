@@ -50,6 +50,9 @@ interface SettingsDisplaySectionProps {
   /** 是否显示「倒计时」徽章（默认关，仅时有练习生效） */
   showTimer: boolean
   onShowTimerChange: (show: boolean) => void
+  /** 练习中切换页面前是否确认（默认开，防误触清零本轮分数） */
+  confirmTabSwitchWhilePlaying: boolean
+  onConfirmTabSwitchWhilePlayingChange: (confirm: boolean) => void
 }
 
 export function SettingsDisplaySection({
@@ -76,6 +79,8 @@ export function SettingsDisplaySection({
   onShowAccuracyChange,
   showTimer,
   onShowTimerChange,
+  confirmTabSwitchWhilePlaying,
+  onConfirmTabSwitchWhilePlayingChange,
 }: SettingsDisplaySectionProps) {
   return (
     <AccordionItem value="display" className="border-b-0">
@@ -401,6 +406,27 @@ export function SettingsDisplaySection({
         : 'Fine-grained chord symbol preferences. Only affects English/Jazz notation (Chinese display is unchanged).'}
     </p>
 
+    {/* 大七和弦符号（maj7 / Δ7） */}
+    <div className="space-y-1.5">
+      <div className="text-2xs text-muted-foreground leading-3">{t('chord_symbol_major7')}</div>
+      <div className="grid grid-cols-2 gap-2">
+        <Button
+          variant={chordSymbols.majorSeventhSymbol === 'delta' ? 'outline' : 'default'}
+          size="sm"
+          onClick={() => onChordSymbolChange({ majorSeventhSymbol: 'maj7' })}
+        >
+          Cmaj7
+        </Button>
+        <Button
+          variant={chordSymbols.majorSeventhSymbol === 'delta' ? 'default' : 'outline'}
+          size="sm"
+          onClick={() => onChordSymbolChange({ majorSeventhSymbol: 'delta' })}
+        >
+          CΔ7
+        </Button>
+      </div>
+    </div>
+
     {/* 小调和弦符号 */}
     <div className="space-y-1.5">
       <div className="text-2xs text-muted-foreground leading-3">{t('chord_symbol_minor')}</div>
@@ -544,6 +570,17 @@ export function SettingsDisplaySection({
           checked={showTimer}
           onCheckedChange={onShowTimerChange}
           aria-label={t('show_timer')}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="text-sm">{t('settings_confirm_tab_switch')}</div>
+          <div className="text-xs text-muted-foreground">{t('settings_confirm_tab_switch_desc')}</div>
+        </div>
+        <Switch
+          checked={confirmTabSwitchWhilePlaying}
+          onCheckedChange={onConfirmTabSwitchWhilePlayingChange}
+          aria-label={t('settings_confirm_tab_switch')}
         />
       </div>
     </div>

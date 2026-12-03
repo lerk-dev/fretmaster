@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { logger } from '@/lib/logger'
 import { getAudioContextClass } from '@/lib/utils'
 import { ensureGuitarSamples, playGuitarPluck } from '@/lib/guitar-sound'
+import { applySelectedOutputDevice } from '@/lib/audio-output'
 import { useFeedbackSoundSettings } from '@/lib/store'
 
 /**
@@ -68,6 +69,9 @@ export function useFeedbackSound() {
       const AudioCtx = getAudioContextClass()
       if (!feedbackAudioCtxRef.current || feedbackAudioCtxRef.current.state === 'closed') {
         feedbackAudioCtxRef.current = new AudioCtx()
+        // 登记进输出设备注册表：用户戴耳机练习时，反馈音也必须走耳机，
+        // 否则外放的拨弦声会被麦克风拾到（审计 M4）。
+        void applySelectedOutputDevice(feedbackAudioCtxRef.current)
       }
       const ctx = feedbackAudioCtxRef.current
       // Tauri WebView2 / autoplay policy 下 AudioContext 可能处于挂起状态，需显式 resume

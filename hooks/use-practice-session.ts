@@ -40,11 +40,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { logger } from '@/lib/logger'
+import { getWeakPositions } from '@/lib/position-stats'
 import { resetNoteConfirmState, type NoteConfirmState } from '@/lib/note-confirm'
 import { buildDirectionalQueue, shuffle, type IntervalDirection } from '@/lib/interval-direction'
 import { PRACTICE_SUGGESTIONS, type InstrumentType } from '@/lib/practice-suggestions'
 import { PRACTICE_TYPE_LABELS } from '@/lib/practice-type-labels'
 import type { PracticeType } from '@/lib/page-stats-types'
+import type { PracticeSummaryData } from '@/components/practice-summary-dialog'
 
 // tab → PracticeType 映射（chord tab 对应 chord_progression 类型）
 const tabToPracticeType = (tab: string): PracticeType | null => {
@@ -89,7 +91,7 @@ export interface UsePracticeSessionOptions {
     detailName: string,
     opts?: { score?: number; duration?: number; accuracy?: number }
   ) => void
-  setPracticeSummaryData: (v: { correct: number; total: number; duration: number }) => void
+  setPracticeSummaryData: (v: PracticeSummaryData) => void
   setShowPracticeSummary: (v: boolean) => void
 
   // ---------------- 各练习域的「出题」动作（页面提供） ----------------
@@ -136,6 +138,13 @@ export interface UsePracticeSessionOptions {
   setChordExerciseTargetChord: (v: null) => void
   setChordExerciseSequence: (v: string[]) => void
   setChordExerciseCurrentStep: (v: number) => void
+  /** 只用于归零：和弦练习的「已答完」锁（不清会在下一个 tab 里残留，见审计 L3） */
+  setChordExerciseIsAnswered: (v: boolean) => void
+  /**
+   * 单音全指板「一轮」的归零（进度 / 连线 / 跳过 / 小结）。
+   * 这些状态活在页面本地（不进 store），resetPractice 拿不到 setter ⇒ 由页面传入回调。
+   */
+  resetSingleNoteRound?: () => void
   setShowFretboard: (v: boolean) => void
   setShowIntervalFretboard: (v: boolean) => void
   setShowChordFretboard: (v: boolean) => void
@@ -195,6 +204,8 @@ export function usePracticeSession({
   setChordExerciseTargetChord,
   setChordExerciseSequence,
   setChordExerciseCurrentStep,
+  setChordExerciseIsAnswered,
+  resetSingleNoteRound,
   setShowFretboard,
   setShowIntervalFretboard,
   setShowChordFretboard,
@@ -220,6 +231,8 @@ export function usePracticeSession({
    * 一次 tick 就能把剩余时间校正到真实值。
    */
   const countdownBaseRef = useRef<{ at: number; seconds: number } | null>(null)
+  /** 本次会话的真实时长（秒）：练习开始那一刻由 tab 决定，小结用它而非全局 practiceTime */
+  const sessionSecondsRef = useRef<number>(practiceTime)
   /** 上一次写出的剩余秒数（只用于「值没变就不 setState」，避免每 250ms 触发一次渲染） */
   const lastTickRef = useRef<number | null>(null)
   /** `timeLeft` 的镜像：让计时器 effect 不必把 `timeLeft` 放进 deps（否则每秒重建一次 interval） */
@@ -397,14 +410,18 @@ export function usePracticeSession({
   useEffect(() => {
     if (isPlaying && practiceTime > 0 && timeLeft === 0) {
       setIsPlaying(false)
+      // 小结里附「下阶段建议」（掌握度最差的位置）——只有找音练习会写位置统计
+      const weak =
+        activeTab === 'practice' ? getWeakPositions(instrument, 3) : []
       setPracticeSummaryData({
         correct: scoreRef.current.correct,
         total: scoreRef.current.total,
-        duration: practiceTime,
+        duration: sessionSecondsRef.current,
+        weakPositions: weak,
       })
       setShowPracticeSummary(true)
     }
-  }, [isPlaying, practiceTime, scoreRef, setIsPlaying, setPracticeSummaryData, setShowPracticeSummary, timeLeft])
+  }, [isPlaying, practiceTime, scoreRef, setIsPlaying, setPracticeSummaryData, setShowPracticeSummary, timeLeft, activeTab, instrument])
 
   // 屏幕常亮功能
   useEffect(() => {
@@ -482,6 +499,19 @@ export function usePracticeSession({
     }
   }, [isPracticePaused, pausePractice, resumePractice])
 
+  /**
+   * 当前 tab 的实际练习时长（秒）—— **唯一真相源**。
+   *
+   * 找音 / 音程有各自的时长配置，其余用全局 `practiceTime`。
+   * `resetPractice` 以前直接写 `setTimeLeft(practiceTime)`，重置后显示 10:00、一点开始变 5:00
+   * （审计 B1），所以两处必须共用这一个函数。
+   */
+  const durationForTab = useCallback(() => {
+    if (activeTab === 'practice') return pitchFindingTime * 60
+    if (activeTab === 'interval') return intervalPracticeDuration * 60
+    return practiceTime
+  }, [activeTab, pitchFindingTime, intervalPracticeDuration, practiceTime])
+
   // 开始/停止练习
   const togglePractice = useCallback(() => {
     // 每一轮练习开始时清空收音确认记忆：上一轮遗留的 firedNote / stableFrames
@@ -494,10 +524,9 @@ export function usePracticeSession({
       scaleMaxComboRef.current = 0
       setScaleCombo(0)
       setScaleMaxCombo(0)
-      // 根据活动标签设置时长
-      let timeInSeconds = practiceTime
+      // 根据活动标签设置时长（单一真相源：durationForTab）
+      const timeInSeconds = durationForTab()
       if (activeTab === "practice") {
-        timeInSeconds = pitchFindingTime * 60
         // 显示练习建议
         if (showPracticeSuggestions) {
           const pool = PRACTICE_SUGGESTIONS[instrument] ?? PRACTICE_SUGGESTIONS.six_string_guitar
@@ -506,10 +535,11 @@ export function usePracticeSession({
         } else {
           setCurrentPracticeSuggestion("")
         }
-      } else if (activeTab === "interval") {
-        timeInSeconds = intervalPracticeDuration * 60
       }
       setTimeLeft(timeInSeconds)
+      // 小结里的「练习时长」必须用本次会话的真实时长（找音= pitchFindingTime×60，
+      // 音程= intervalPracticeDuration×60）；用全局 practiceTime 会显示 5:00 —— 错。
+      sessionSecondsRef.current = timeInSeconds
       generateNewTarget()
       setIntervalPracticeStep("root")
       // 重置音程练习队列
@@ -562,7 +592,7 @@ export function usePracticeSession({
     //    写进 deps 只会让 `togglePractice` 跟着别人的 ref 换身份。
     //    与页面的 `processPracticeMatch` 用的是**同一份** ref（连击口径唯一）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, setScore, practiceTime, activeTab, generateNewTarget, setIntervalPracticeStep, setIsPlaying, setPracticeSessionStartTime, setPracticeElapsedTime, pitchFindingTime, showPracticeSuggestions, instrument, language, intervalPracticeDuration, setIntervalExerciseQueue, setIntervalCurrentQueueIndex, selectedIntervals, intervalDirection, intervalRandomizeOrder, generateIntervalExerciseRef, generateChordExercise, generateScaleExercise, clearFretClickTimers])
+  }, [isPlaying, setScore, durationForTab, activeTab, generateNewTarget, setIntervalPracticeStep, setIsPlaying, setPracticeSessionStartTime, setPracticeElapsedTime, showPracticeSuggestions, instrument, language, setIntervalExerciseQueue, setIntervalCurrentQueueIndex, selectedIntervals, intervalDirection, intervalRandomizeOrder, generateIntervalExerciseRef, generateChordExercise, generateScaleExercise, clearFretClickTimers])
 
 
   // 重置练习
@@ -570,7 +600,9 @@ export function usePracticeSession({
     setIsPlaying(false)
     setIsPracticePaused(false)
     setScore({ correct: 0, total: 0 })
-    setTimeLeft(practiceTime)
+    // 各 tab 的实际时长不同（找音 = pitchFindingTime、音程 = intervalPracticeDuration）：
+    // 直接用全局 practiceTime 会让重置后的时间条与开局不一致（审计 B1）。
+    setTimeLeft(durationForTab())
     setHighlightedFrets(new Map())
     setHighlightedTargetPosition(null)
     setIntervalPracticeStep("root")
@@ -590,6 +622,7 @@ export function usePracticeSession({
     setChordExerciseTargetChord(null)
     setChordExerciseSequence([])
     setChordExerciseCurrentStep(0)
+    setChordExerciseIsAnswered(false)
     setScaleExerciseSequence([])
     setScaleExerciseCurrentStep(0)
     setIntervalPracticeStep("root")
@@ -597,6 +630,13 @@ export function usePracticeSession({
     setNextChordInfo(null)
     setNextChordExerciseInfo(null)
     setNextScaleExerciseInfo(null)
+    // 单音全指板的一轮状态（进度 / 连线 / 跳过 / 小结）活在页面本地，由页面回调归零（审计 B2）
+    resetSingleNoteRound?.()
+    // 🚨 切 tab / 重置时也要清「答完 100ms 后推进」的定时器（审计 A3）：
+    //    以前只有 togglePractice 的停止分支清，重置后旧定时器会给新一局记分。
+    clearFretClickTimers()
+    // 收音确认记忆同理：上一局的 firedNote / stableFrames 会挡住新一局的第一个音。
+    if (noteConfirmStateRef.current) resetNoteConfirmState(noteConfirmStateRef.current)
     if (typeof window !== 'undefined') {
       localStorage.removeItem('fretmaster-practice-state')
     }
@@ -607,7 +647,7 @@ export function usePracticeSession({
     isCoolingDownRef.current = false
     // 同上：`cooldownRef` / `isCoolingDownRef` 是收音域返回的 ref，身份恒定。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, practiceTime, setChordExerciseCurrentStep, setChordExerciseSequence, setChordExerciseTargetChord, setCurrentIntervalExercise, setIntervalPracticeStep, setIsPlaying, setNextChordExerciseInfo, setPracticeElapsedTime, setPracticeSessionStartTime, setScore, setShowChordExerciseFretboard, setShowIntervalFretboard])
+  }, [isPlaying, durationForTab, resetSingleNoteRound, clearFretClickTimers, setChordExerciseCurrentStep, setChordExerciseIsAnswered, setChordExerciseSequence, setChordExerciseTargetChord, setCurrentIntervalExercise, setIntervalPracticeStep, setIsPlaying, setNextChordExerciseInfo, setPracticeElapsedTime, setPracticeSessionStartTime, setScore, setShowChordExerciseFretboard, setShowIntervalFretboard])
 
   // 只暴露页面真正要用的：两个只读值 + 剩余时间的显式改写 + 三个会话动作。
   // 🚨 刻意**不**返回 `setIsPracticePaused` / `pausePractice` / `resumePractice`：

@@ -48,6 +48,7 @@ import {
   getOnsetGate,
   getSOLOYinAnalyser,
   resetPitchDetectionState,
+  resolveAnalysisWindowSize,
   resolveYinThreshold,
   seedPitchDetectionNoiseFloor,
   setMinDetectFreq,
@@ -70,14 +71,37 @@ import {
   type NoteReleaseState,
 } from '@/lib/note-release'
 import {
+  computePitchStability,
+  pushStabilitySample,
+  type PitchDiagnostics,
+} from '@/lib/pitch-diagnostics'
+import {
+  CALIBRATION_COUNTDOWN_SECONDS,
+  CALIBRATION_SAMPLE_INTERVAL_MS,
+  CALIBRATION_SAMPLE_ROUNDS,
+  computeNoiseFloor,
   formatNoisePercent,
   onsetGateFromNoiseFloor,
   runNoiseFloorCalibration,
 } from '@/lib/noise-calibration'
+import {
+  goertzelPower,
+  judgeSetupCheck,
+  rmsOf,
+  SETUP_CHECK_BASELINE_SEC,
+  SETUP_CHECK_FRAME_SEC,
+  SETUP_CHECK_GAIN,
+  SETUP_CHECK_TONE_SEC,
+  SETUP_CHECK_TONES,
+  type SetupCheckOutcome,
+  type SetupCheckSample,
+} from '@/lib/audio-setup-check'
 import { getEffectiveAudioSettings } from '@/lib/audio-settings-effective'
+import { computeAutoGain } from '@/lib/input-level'
 import { useAppStore } from '@/lib/store'
 import type { AudioBackend } from '@/lib/native-audio'
 import { getAudioContextClass, isTauriEnv } from '@/lib/utils'
+import { applySelectedOutputDevice } from '@/lib/audio-output'
 import { NOTES } from '@/lib/page-theory-data'
 import { logger } from '@/lib/logger'
 
@@ -104,6 +128,18 @@ const AUDIO_WORKLET_HOP_SIZE = 512
 const SCRIPT_PROCESSOR_BUFFER_SIZE = 8192
 /** Tauri 原生流的出帧间隔（startPitchStream 的实参；Rust 侧据此 sleep）。 */
 const NATIVE_PITCH_INTERVAL_MS = 50
+/**
+ * 输入电平上报节流（ms）。worklet 每 ~10.7ms 出一帧，按帧写 store 会让设置页以 93Hz 重渲染；
+ * 10Hz 已足够看出「有没有信号 / 是不是太小」，也是电平条唯一需要的精度。
+ */
+const INPUT_LEVEL_THROTTLE_MS = 100
+/**
+ * 桌面端事件陈旧阈值（ms）。Rust 每 50ms 出一条结果并带采集时间戳；若线程被抢占/事件积压，
+ * 晚到超过这个阈值的结果已经不代表「现在」，拿它判分会把几百毫秒前的音算到当前目标上。
+ */
+const STALE_PITCH_EVENT_MS = 500
+/** 自动增益的采样窗口（ms）：够弹三四下，又不至于让用户干等 */
+const AUTO_GAIN_SAMPLE_MS = 1500
 
 /** 由「每帧采样数 + 采样率」算出该路径的帧间隔（ms）。采样率非法时返回 0（调用方回落 worklet 口径）。 */
 const frameMsOf = (samplesPerFrame: number, sampleRate: number): number =>
@@ -184,6 +220,8 @@ export interface UseAudioInputOptions {
   selectedAudioDevice: string
   setSelectedAudioDevice: (v: string) => void
   inputGain: number
+  /** 写入输入增益（自动增益校准用） */
+  setInputGain: (v: number) => void
   noiseFloor: number | undefined
   setNoiseFloor: (v: number) => void
   /** 期望采样率（可选 —— 未设时由 `ensureCaptureRunning` 落到 48000） */
@@ -193,6 +231,13 @@ export interface UseAudioInputOptions {
   setAudioError: (v: string | null) => void
   setDetectedPitch: (v: string | null) => void
   setDetectedCents: (v: number | null) => void
+  /**
+   * 上报当前输入电平（原始 RMS，0~1），供设置页电平条显示。
+   * 页面传 `store.setInputLevel`；本 hook 只做节流，不做显示映射。
+   */
+  setInputLevel: (v: number) => void
+  /** 上报音高检测诊断读数（Web worklet 的 debug 数据），供设置页诊断面板显示 */
+  setPitchDiagnostics: (v: PitchDiagnostics | null) => void
 
   // ---------------- MIDI ----------------
   midiEnabled: boolean
@@ -208,6 +253,11 @@ export interface UseAudioInputOptions {
 
   // ---------------- 练习 / 调音器 ----------------
   isPlaying: boolean
+  /**
+   * 输入设备断开（拔掉 USB 麦克风 / 蓝牙耳麦掉线）时回调。
+   * 页面据此暂停练习 —— 继续计时只会记一堆「没听见」的错，用户还以为自己弹错了。
+   */
+  onInputDeviceLost?: () => void
   tunerActive: boolean
   stopTuner: () => Promise<void>
   /** 只拆调音器链路（不碰 UI 状态、不发 toast），见 hooks/use-tuner.ts */
@@ -223,8 +273,21 @@ export interface AudioInputHandle {
   noiseCalibrationCountdown: number | null
   noiseCalibrationProgress: number | null
   calibrateNoiseFloor: () => Promise<void>
+  /** 自动增益进行中（采样窗口内） */
+  gainCalibrating: boolean
+  /**
+   * 一键自动增益：采样一段（请用户拨弦），按峰值把增益定到 −12dBFS 附近。
+   * 只看峰值，不猜 —— 没有信号时明确报错而不是把增益拉满（那会放大底噪）。
+   */
+  calibrateGain: () => Promise<void>
   /** 清掉校准结果（设置重置时用），见实现处说明 */
   clearNoiseFloor: () => void
+  /** 音频自检进行中（会播放 3 个测试音） */
+  setupChecking: boolean
+  /** 最近一次自检结论；null = 没跑过 */
+  setupCheckOutcome: SetupCheckOutcome | null
+  /** 音频自检：确认麦克风在工作、且外放伴奏没有被拾到（借鉴 Solo 3.0） */
+  runSetupCheck: () => Promise<void>
   stopAudioInput: () => void
 
   // 与页面的 processPracticeMatch 共用同一批可变 ref
@@ -250,6 +313,7 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     selectedAudioDevice,
     setSelectedAudioDevice,
     inputGain,
+    setInputGain,
     noiseFloor,
     setNoiseFloor,
     sampleRate,
@@ -258,11 +322,14 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     setAudioError,
     setDetectedPitch,
     setDetectedCents,
+    setInputLevel,
+    setPitchDiagnostics,
     midiEnabled,
     setMidiEnabled,
     selectedMidiDevice,
     handleMIDINoteInputRef,
     isPlaying,
+    onInputDeviceLost,
     tunerActive,
     stopTuner,
     tunerDisposeChain,
@@ -275,12 +342,21 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
 
   // ---------------- 环境噪声校准（P1）----------------
   const [noiseCalibrating, setNoiseCalibrating] = useState(false)
+  /** 自动增益采样中 */
+  const [gainCalibrating, setGainCalibrating] = useState(false)
+  /** 同一时刻只允许一次自动增益 */
+  const gainCalibratingRef = useRef(false)
   /** 倒计时剩余秒数；null = 不在倒计时（未开始 / 已进入采样 / 已结束） */
   const [noiseCalibrationCountdown, setNoiseCalibrationCountdown] = useState<number | null>(null)
   /** 采样进度（已采轮数），仅采样阶段非 null */
   const [noiseCalibrationProgress, setNoiseCalibrationProgress] = useState<number | null>(null)
   /** 同一时刻只允许一次校准（重复点击 / 关麦竞态） */
   const noiseCalibratingRef = useRef(false)
+
+  // ---------------- 音频自检（借鉴 Solo 3.0 SetupCheck）----------------
+  const [setupChecking, setSetupChecking] = useState(false)
+  const [setupCheckOutcome, setSetupCheckOutcome] = useState<SetupCheckOutcome | null>(null)
+  const setupCheckingRef = useRef(false)
   /** 校准的中止开关：关掉麦克风、离开页面时置 true */
   const noiseCalibrationAbortRef = useRef(false)
 
@@ -304,8 +380,14 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
   // 让「同一个音连弹」在没有起音信号时也能重新计数（单音全指板的整轮目标音不变）。
   const noteReleaseStateRef = useRef<NoteReleaseState | null>(null)
   if (noteReleaseStateRef.current === null) noteReleaseStateRef.current = createNoteReleaseState()
-  /** Tauri 路径没有静音事件，只记「上一条有效音高」的时刻，用间隔回推松开 */
+  /** 上一条有效音高的时刻，用间隔回推松开 */
   const lastPitchEventAtRef = useRef(0)
+  /** 输入设备断开只处理一次（ended 与 devicechange 可能同时触发） */
+  const deviceLostHandledRef = useRef(false)
+  const onInputDeviceLostRef = useRef(onInputDeviceLost)
+  onInputDeviceLostRef.current = onInputDeviceLost
+  const tRef = useRef(t)
+  tRef.current = t
   const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null)
   const audioWorkletNodeRef = useRef<AudioWorkletNode | null>(null)
   const gainNodeRef = useRef<GainNode | null>(null)
@@ -313,6 +395,30 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
   /** `disposeTunerChain` 经 ref 调用：卸载清理的 deps 是 `[]`，直接引用会让它每次渲染重建。 */
   const tunerDisposeChainRef = useRef(tunerDisposeChain)
   tunerDisposeChainRef.current = tunerDisposeChain
+
+  /**
+   * 上报输入电平（设置页电平条用）。三条路径各自在拿到本帧**原始** RMS 的位置调用：
+   * worklet 的 `energy`、ScriptProcessor 的 `calculateRMS(inputData)`。
+   * 桌面端不参与：那边设置页渲染的是 WindowsAudioSettings，且 Rust 事件只带 dB SPL。
+   */
+  const inputLevelAtRef = useRef(0)
+  const reportInputLevel = useCallback((level: number) => {
+    const now = performance.now()
+    if (now - inputLevelAtRef.current < INPUT_LEVEL_THROTTLE_MS) return
+    inputLevelAtRef.current = now
+    // 非法值一律按 0：电平条显示错值比不显示更误导
+    setInputLevel(Number.isFinite(level) && level > 0 ? Math.min(level, 1) : 0)
+  }, [setInputLevel])
+
+  // ---------------- 诊断面板（Web worklet 的 debug 数据） ----------------
+  /** 最近约 1 秒的原始频率（稳定度用） */
+  const stabilityFreqsRef = useRef<number[]>([])
+  /** 最近一帧 YIN 的内部量：debug 消息不带它们，只能从 pitchDetected 里记 */
+  const lastPitchMetricsRef = useRef<{
+    minDiff: number | null
+    tau: number | null
+    yinThreshold: number | null
+  }>({ minDiff: null, tau: null, yinThreshold: null })
 
   // 音频输入处理
 
@@ -323,6 +429,14 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
    * ScriptProcessor 路径不一致。
    */
   const workletYinParamsKeyRef = useRef('')
+  /**
+   * worklet 当前实际使用的 hop（采样数）。
+   *
+   * 它随分析窗缩放（`min(512, max(128, window/4))`），而多帧一致判定是按**时间**换算帧数的
+   * （lib/note-confirm.ts 的 NOTE_CONFIRM_TARGET_MS）。若这里写死 512，1024 窗口下
+   * 实际 hop 是 256，上报的 frameMs 会大一倍 ⇒ 确认延迟被动翻倍。
+   */
+  const workletHopSizeRef = useRef(AUDIO_WORKLET_HOP_SIZE)
   // 音高检测下限随乐器变化：吉他族保持 70Hz 级（搜索下限本身就是工频哼声护栏），
   // 只有贝斯/七弦这类真有 30~62Hz 音的乐器才下探。TS 路径（ScriptProcessor 回退）与
   // worklet 共用这个值 —— 前者读模块级设置，后者由 syncWorkletYinParams 推送。
@@ -335,11 +449,15 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     // ⇒ 贝斯/七弦低 B 用户永远拿不到放宽后的 0.2（低频段 CMND 天然偏高，门限越紧越检不出）。
     // 本 effect 是唯一同步点（挂载 + 每次换乐器都跑）；detector 常驻 pipeline，与是否在采集无关。
     if (isTauri) {
-      void import('@/lib/native-audio').then(({ setPitchThreshold }) =>
+      void import('@/lib/native-audio').then(({ setPitchThreshold, setAnalysisWindow }) => {
         setPitchThreshold(resolveYinThreshold(instrumentConfig.lowestStringHz))
-      )
+        // 桌面端的分析窗同样按乐器下发（吉他 2048 / 贝斯 4096）：Rust 侧窗口装一半
+        // 才能解析的下限频率与 Web 同源，固定 4096 会让吉他白等一倍延迟。
+        // 期望采样率未设时与 ensureCaptureRunning 的兜底一致（48000）。
+        setAnalysisWindow(resolveAnalysisWindowSize(instrumentConfig.lowestStringHz, sampleRate || 48000))
+      })
     }
-  }, [instrumentConfig.lowestStringHz, instrumentName, isTauri])
+  }, [instrumentConfig.lowestStringHz, instrumentName, isTauri, sampleRate])
 
   const syncWorkletYinParams = useCallback(() => {
     const node = audioWorkletNodeRef.current
@@ -347,11 +465,27 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     const threshold = resolveYinThreshold(instrumentConfig.lowestStringHz)
     const probabilityCliff = 0.1
     const floor = getMinDetectFreq()
-    const key = `${threshold}/${probabilityCliff}/${floor.toFixed(2)}`
+    // 分析窗同样跟乐器走：吉他 2048（≈43ms）/ 贝斯 4096。采样率取自节点自身——
+    // 节点不存在时无从得知，便不参与 key（真正下发前一定已经有节点）。
+    const sampleRate = node?.context.sampleRate ?? 0
+    const bufferSize = sampleRate > 0
+      ? resolveAnalysisWindowSize(instrumentConfig.lowestStringHz, sampleRate)
+      : 0
+    // hop 与窗口绑定（初始化处的同一规则）：窗口 1024 时降到 256，保持 75% 重叠
+    const hopSize = bufferSize > 0
+      ? Math.min(AUDIO_WORKLET_HOP_SIZE, Math.max(128, bufferSize / 4))
+      : 0
+    if (hopSize > 0) workletHopSizeRef.current = hopSize
+    const key = `${threshold}/${probabilityCliff}/${floor.toFixed(2)}/${bufferSize || 'na'}`
     if (key === workletYinParamsKeyRef.current) return
     workletYinParamsKeyRef.current = key
     if (!node) return
-    node.port.postMessage({ type: 'updateParams', data: { threshold, probabilityCliff, minDetectFreq: floor } })
+    node.port.postMessage({
+      type: 'updateParams',
+      data: bufferSize > 0
+        ? { threshold, probabilityCliff, minDetectFreq: floor, bufferSize, hopSize }
+        : { threshold, probabilityCliff, minDetectFreq: floor },
+    })
   }, [instrumentConfig.lowestStringHz])
 
   /**
@@ -388,6 +522,45 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
   }, [])
 
   /**
+   * 一键自动增益（Web）：请用户在采样窗口内正常拨弦，按**峰值**把增益定到 −12dBFS。
+   *
+   * 为什么不用平均电平：练习时大部分时间在按弦/停顿，平均值会被拉低；峰值才代表
+   * 「最响的那一下」，它同时决定是否削顶、以及最轻的拨弦够不够过 YIN 门限。
+   * 桌面端有 Rust 的 AGC，不走这条路径。
+   */
+  const calibrateGain = useCallback(async () => {
+    const analyser = analyserNode
+    if (!analyser) {
+      toast.error(t('noise_calib_need_mic'))
+      return
+    }
+    if (gainCalibratingRef.current) return
+    gainCalibratingRef.current = true
+    setGainCalibrating(true)
+    try {
+      const frame = new Float32Array(analyser.fftSize)
+      let peak = 0
+      const endAt = performance.now() + AUTO_GAIN_SAMPLE_MS
+      while (performance.now() < endAt) {
+        analyser.getFloatTimeDomainData(frame)
+        peak = Math.max(peak, calculateRMS(frame))
+        await new Promise<void>((resolve) => { window.setTimeout(resolve, 50) })
+      }
+      const next = computeAutoGain(inputGain, peak)
+      if (next === null) {
+        // 没弹 / 没接到信号：明确报错，不把增益拉满（那只会放大底噪）
+        toast.error(t('auto_gain_no_signal'))
+        return
+      }
+      setInputGain(next)
+      toast.success(t('auto_gain_done').replace('{gain}', next.toFixed(2)))
+    } finally {
+      gainCalibratingRef.current = false
+      setGainCalibrating(false)
+    }
+  }, [analyserNode, inputGain, setInputGain, t])
+
+  /**
    * 用户主动校准环境噪声底：倒计时 3 秒 → 采样 1 秒（50 帧）→ 取 85 百分位。
    * 测量口径见 `lib/noise-calibration.ts`（只借竞品 GuitarRun 的**测量方法**，
    * 门限仍用本项目的 `max(0.0008, 底噪 × 1.5)`，不是它的 ×3.2）。
@@ -399,13 +572,9 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
    */
   const calibrateNoiseFloor = useCallback(async () => {
     if (noiseCalibratingRef.current) return
-    if (isTauriEnv()) {
-      // 桌面版走 Rust cpal，Web Audio 的 analyser 不在链路上，量不到真实底噪
-      toast.info(t('noise_calib_tauri_unsupported'))
-      return
-    }
-    const analyser = analyserNode
-    if (!analyser) {
+
+    const tauri = isTauriEnv()
+    if (!tauri && !analyserNode) {
       toast.error(t('noise_calib_need_mic'))
       return
     }
@@ -414,20 +583,54 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     noiseCalibrationAbortRef.current = false
     setNoiseCalibrating(true)
     try {
-      let frame = new Float32Array(analyser.fftSize)
-      const result = await runNoiseFloorCalibration({
-        readFrame: () => {
-          // fftSize 理论上不变，但切设备后可能重建 analyser；长度不符就重取，避免抛错
-          if (frame.length !== analyser.fftSize) frame = new Float32Array(analyser.fftSize)
-          analyser.getFloatTimeDomainData(frame)
-          return calculateRMS(frame)
-        },
-        sleep: (ms) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms) }),
-        // 倒计时阶段报 3/2/1，进入采样时报 0（UI 用它切换成「采样中」）
-        onCountdown: (s) => setNoiseCalibrationCountdown(s > 0 ? s : null),
-        onProgress: (sampled) => setNoiseCalibrationProgress(sampled),
-        isCancelled: () => noiseCalibrationAbortRef.current,
-      })
+      let result: Awaited<ReturnType<typeof runNoiseFloorCalibration>> = null
+
+      if (tauri) {
+        // 桌面端走 Rust cpal，Web Audio 的 analyser 不在链路上 —— 改从 `get_audio_level`
+        // 取**真实 RMS**（同一条采集链、同一个增益，与检测器看到的电平可比）。
+        // 采样节拍与 Web 完全一致（倒计时 3 秒 + 50 个样本 / 1 秒），只是「读一帧」
+        // 从 analyser 换成一次 IPC。失败样本（采集刚停 / 读不到）直接丢弃，
+        // 与 `runNoiseFloorCalibration` 的「读不到不能当 0」同一口径。
+        const { getAudioLevel } = await import('@/lib/native-audio')
+        for (let s = CALIBRATION_COUNTDOWN_SECONDS; s >= 1; s--) {
+          setNoiseCalibrationCountdown(s)
+          await new Promise<void>((resolve) => { window.setTimeout(resolve, 1000) })
+          if (noiseCalibrationAbortRef.current) return
+        }
+        setNoiseCalibrationCountdown(null)
+
+        const samples: number[] = []
+        for (let i = 0; i < CALIBRATION_SAMPLE_ROUNDS; i++) {
+          const level = await getAudioLevel()
+          if (level && Number.isFinite(level.rms)) samples.push(level.rms)
+          setNoiseCalibrationProgress(i + 1)
+          if (i < CALIBRATION_SAMPLE_ROUNDS - 1) {
+            await new Promise<void>((resolve) => { window.setTimeout(resolve, CALIBRATION_SAMPLE_INTERVAL_MS) })
+            if (noiseCalibrationAbortRef.current) return
+          }
+        }
+        result = computeNoiseFloor(samples)
+      } else {
+        const analyser = analyserNode
+        if (!analyser) {
+          toast.error(t('noise_calib_need_mic'))
+          return
+        }
+        let frame = new Float32Array(analyser.fftSize)
+        result = await runNoiseFloorCalibration({
+          readFrame: () => {
+            // fftSize 理论上不变，但切设备后可能重建 analyser；长度不符就重取，避免抛错
+            if (frame.length !== analyser.fftSize) frame = new Float32Array(analyser.fftSize)
+            analyser.getFloatTimeDomainData(frame)
+            return calculateRMS(frame)
+          },
+          sleep: (ms) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms) }),
+          // 倒计时阶段报 3/2/1，进入采样时报 0（UI 用它切换成「采样中」）
+          onCountdown: (s) => setNoiseCalibrationCountdown(s > 0 ? s : null),
+          onProgress: (sampled) => setNoiseCalibrationProgress(sampled),
+          isCancelled: () => noiseCalibrationAbortRef.current,
+        })
+      }
 
       if (!result) {
         toast.error(t('noise_calib_failed'))
@@ -458,6 +661,183 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
       noiseCalibratingRef.current = false
     }
   }, [analyserNode, setNoiseFloor, applyNoiseFloor, t])
+
+  /**
+   * 输入设备断开：暂停练习并如实提示。
+   *
+   * 借鉴 Solo 3.0 的 Focus 自动暂停 —— 设备拔掉后如果计时照跑，用户会得到一堆
+   * 「没听见」的错误统计，却以为是自己的问题。`ended` 与 `devicechange` 可能
+   * 同时到达，用 ref 只处理一次。
+   */
+  const handleDeviceLost = useCallback(() => {
+    if (deviceLostHandledRef.current) return
+    deviceLostHandledRef.current = true
+    const wasPlaying = isPlayingRef.current
+    logger.warn('[音频输入] 设备已断开', wasPlaying ? '（练习中，已请求暂停）' : '')
+    toast.warning(tRef.current(wasPlaying ? 'audio_input_lost_paused' : 'audio_input_lost'))
+    if (wasPlaying) onInputDeviceLostRef.current?.()
+  }, [isPlayingRef])
+
+  // 当前选中的输入设备从系统里消失 ⇒ 暂停（拔 USB / 蓝牙掉线）
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return
+    const onDeviceChange = async () => {
+      if (!mediaStreamRef.current) return
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices()
+        const inputs = devices.filter((d) => d.kind === 'audioinput')
+        const selectedAlive =
+          !selectedAudioDevice || inputs.some((d) => d.deviceId === selectedAudioDevice)
+        if (!selectedAlive) handleDeviceLost()
+      } catch {
+        // 枚举失败（权限被收回等）不在这里处理，交由原有的错误提示
+      }
+    }
+    navigator.mediaDevices.addEventListener('devicechange', onDeviceChange)
+    return () => navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange)
+  }, [selectedAudioDevice, handleDeviceLost])
+
+  /**
+   * 音频自检：播放 3 个短测试音，同时看麦克风有没有收到「这个音本身」。
+   *
+   * 结论分四种（见 lib/audio-setup-check 的判定顺序），这里只负责取帧与播放：
+   *  · pass     → 麦克风正常，外放伴奏不会串进来
+   *  · bleeding → 外放串音（麦克风听到了扬声器）⇒ 建议戴耳机 / 降伴奏音量
+   *  · silent   → 播放期间电平不上升（麦克风静音 / 设备不对）
+   *  · faint    → 拾音不稳定（只收到一部分 / 电平太低）
+   *
+   * 失败一律如实提示，不悄悄当成通过 —— 自检的意义就是暴露问题。
+   */
+  const runSetupCheck = useCallback(async () => {
+    if (setupCheckingRef.current) return
+
+    // 桌面端采集链在 Rust（cpal），Web Audio 只用来**播放**测试音，所以临时建一个 context；
+    // Web 端复用现有 context（播放与采集同一条链路）。外放串音的判定两边共用
+    // `judgeSetupCheck`（判据是相对基线的倍数，与采样来源无关）。
+    const tauri = isTauriEnv()
+    const analyser = analyserNode
+    const ownCtx = tauri ? new (getAudioContextClass())() : null
+    const ctx = tauri ? ownCtx : audioContext
+    if (!ctx || (!tauri && !analyser)) {
+      toast.error(t('setup_check_need_mic'))
+      return
+    }
+    // 测试音走 `ctx.destination` —— 必须与其它声源一样跟随「输出设备」设置，
+    // 否则选了耳机，自检音仍从扬声器出来（会被麦克风拾到 ⇒ 误判串音，审计 M4）。
+    // 注册表只登记 ctx，关闭时由 setOutputDevice 顺带剔除 closed 的实例。
+    if (ownCtx) void applySelectedOutputDevice(ownCtx)
+    try {
+      await ctx.resume()
+    } catch {
+      // 已经处于 running 状态时 resume 会 reject，忽略
+    }
+
+    setupCheckingRef.current = true
+    setSetupChecking(true)
+    setSetupCheckOutcome(null)
+    const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+    let frame = new Float32Array(analyser?.fftSize ?? 1024)
+    /**
+     * 读一帧：返回原始 RMS 与该测试音频率上的能量。
+     * 桌面端没有单频分析（Rust 只给 RMS），用同一 RMS 作为能量代理 —— 判据比较的是
+     * 「相对基线的倍数」，串音在物理上就是宽带能量上涨，倍数语义与 Web 的 goertzel 一致。
+     */
+    const readSample = async (toneHz: number): Promise<{ rms: number; tonePower: number }> => {
+      if (tauri) {
+        const { getAudioLevel } = await import('@/lib/native-audio')
+        const level = await getAudioLevel()
+        const rms = level?.rms ?? 0
+        return { rms, tonePower: rms }
+      }
+      const node = analyser!
+      if (frame.length !== node.fftSize) frame = new Float32Array(node.fftSize)
+      node.getFloatTimeDomainData(frame)
+      return { rms: rmsOf(frame), tonePower: goertzelPower(frame, ctx.sampleRate, toneHz) }
+    }
+
+    try {
+      // ① 底噪：同时记该房间在三个测试音频率上的能量（作为「拾到」的对比基准）
+      const baselineRms: number[] = []
+      const baselinePower = new Map<number, number>()
+      for (const hz of SETUP_CHECK_TONES) baselinePower.set(hz, 0)
+      const baselineEnd = performance.now() + SETUP_CHECK_BASELINE_SEC * 1000
+      while (performance.now() < baselineEnd) {
+        await sleep(SETUP_CHECK_FRAME_SEC * 1000)
+        for (const hz of SETUP_CHECK_TONES) {
+          const sample = await readSample(hz)
+          baselineRms.push(sample.rms)
+          baselinePower.set(hz, Math.max(baselinePower.get(hz)!, sample.tonePower))
+        }
+      }
+      const baselineRmsPeak = Math.max(...baselineRms, 0)
+
+      // ② 逐个测试音：播放 → 边播边取样 → 记 RMS 峰值与该频率能量峰值
+      const samples: SetupCheckSample[] = []
+      for (const toneHz of SETUP_CHECK_TONES) {
+        const tonePowerBaseline = baselinePower.get(toneHz) ?? 0
+        const osc = ctx.createOscillator()
+        const gain = ctx.createGain()
+        osc.type = 'sine'
+        osc.frequency.value = toneHz
+        gain.gain.value = SETUP_CHECK_GAIN
+        osc.connect(gain)
+        gain.connect(ctx.destination)
+        osc.start()
+
+        let peakRms = 0
+        let peakPower = 0
+        const playEnd = performance.now() + SETUP_CHECK_TONE_SEC * 1000
+        while (performance.now() < playEnd) {
+          await sleep(SETUP_CHECK_FRAME_SEC * 1000)
+          const current = await readSample(toneHz)
+          peakRms = Math.max(peakRms, current.rms)
+          peakPower = Math.max(peakPower, current.tonePower)
+        }
+        try {
+          osc.stop()
+        } catch {
+          // 已经停了就忽略
+        }
+        osc.disconnect()
+        gain.disconnect()
+
+        samples.push({
+          toneHz,
+          peakDuringPlay: peakRms,
+          tonePowerDuringPlay: peakPower,
+          baseline: baselineRmsPeak,
+          tonePowerBaseline,
+        })
+      }
+
+      const result = judgeSetupCheck(samples)
+      setSetupCheckOutcome(result.outcome)
+      logger.debug(
+        '[音频自检]',
+        `outcome=${result.outcome}`,
+        `bleeding=${result.bleedingCount}/${samples.length}`,
+        samples.map((s) => `${s.toneHz}Hz rms=${s.peakDuringPlay.toFixed(5)}`).join(' | ')
+      )
+      if (result.outcome === 'pass') toast.success(t('setup_check_pass'))
+      else if (result.outcome === 'bleeding') toast.warning(t('setup_check_bleeding'))
+      else if (result.outcome === 'silent') toast.error(t('setup_check_silent'))
+      else toast.warning(t('setup_check_faint'))
+    } catch (error) {
+      logger.debug('音频自检失败', error)
+      toast.error(t('setup_check_failed'))
+    } finally {
+      setupCheckingRef.current = false
+      setSetupChecking(false)
+      // 只为播放而建的 context 必须关掉，否则每点一次自检就泄漏一条音频线程
+      if (ownCtx) {
+        try {
+          await ownCtx.close()
+        } catch {
+          // 已关闭
+        }
+      }
+    }
+  }, [analyserNode, audioContext, t])
 
   // 卸载时中止未完成的校准（否则定时器会在组件消失后继续跑，最后 setState 到已卸载组件）
   useEffect(() => () => { noiseCalibrationAbortRef.current = true }, [])
@@ -494,6 +874,8 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
       // worklet / Rust 同规则（`max(0.0008, 底噪 × 1.5)`），所以同一间屋子三条路径
       // 的门限一致。此前这里写死 0.001，与校准后的底噪脱钩（见文件上方注释）。
       const energy = calculateRMS(inputData)
+      // 设置页电平条：上报本帧原始 RMS（节流 10Hz，见 reportInputLevel）
+      reportInputLevel(energy)
       const isNoteOnset = detectOnset(
         energy,
         updateOnsetGate(energy),
@@ -610,7 +992,7 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     //    传入），身份恒定，不需要也不应该进 deps。ESLint 只认「本组件内 useRef 出来的」是
     //    ref，认不出 props 里的，故这里显式豁免（下同）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [instrumentConfig.lowestStringHz, setDetectedPitch])
+  }, [instrumentConfig.lowestStringHz, setDetectedPitch, reportInputLevel])
 
   // 直接使用节点启动音高检测（用于避免React状态延迟）
   const startPitchDetectionWithNodes = useCallback((analyser: AnalyserNode, ctx: AudioContext, scriptProcessor: ScriptProcessorNode) => {
@@ -638,8 +1020,25 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
         rawFrequency?: number | null
         /** worklet 的 _detectAmplitudeDiff 结果，作为多帧一致的起音信号 */
         isNoteOnset?: boolean
+        /** 诊断用：本帧 YIN 在搜索区间内的最小 CMND 与对应 tau */
+        minDiff?: number
+        tau?: number
+        /** 本帧生效的 YIN 门限（按乐器音域解析） */
+        yinThreshold?: number
       }
-      
+
+      // 设置页电平条：worklet 每帧都带原始 RMS（含无信号帧），是电平条的数据源
+      reportInputLevel(pitchData.energy)
+
+      // 诊断面板：debug 消息不带这两个量，只能逐帧记最近一帧的状态
+      if (typeof pitchData.minDiff === 'number' || typeof pitchData.tau === 'number') {
+        lastPitchMetricsRef.current = {
+          minDiff: typeof pitchData.minDiff === 'number' ? pitchData.minDiff : null,
+          tau: typeof pitchData.tau === 'number' ? pitchData.tau : null,
+          yinThreshold: typeof pitchData.yinThreshold === 'number' ? pitchData.yinThreshold : null,
+        }
+      }
+
       
       const hasUsablePitch =
         !!pitchData.frequency &&
@@ -651,6 +1050,11 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
       // 否则同一个音连弹时第二个音会被 firedNote 锁死（详见 lib/note-release.ts）。
       if (hasUsablePitch) {
         markPitch(noteReleaseStateRef.current!)
+        // 稳定度采样：用未平滑的原始频率（平滑值会把上一个音带进来，低估抖动）
+        const stabilityFreq = pitchData.rawFrequency ?? (pitchData.frequency as number)
+        if (Number.isFinite(stabilityFreq) && stabilityFreq > 0) {
+          pushStabilitySample(stabilityFreqsRef.current, stabilityFreq)
+        }
       } else if (markNoPitch(noteReleaseStateRef.current!, performance.now())) {
         resetNoteConfirmState(noteConfirmStateRef.current!)
       }
@@ -672,17 +1076,41 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
               probability: pitchData.probability,
               isNoteOnset: pitchData.isNoteOnset,
               rawFrequency: pitchData.rawFrequency ?? undefined,
-              frameMs: frameMsOf(AUDIO_WORKLET_HOP_SIZE, audioContextRef.current?.sampleRate ?? 0)
+              frameMs: frameMsOf(workletHopSizeRef.current, audioContextRef.current?.sampleRate ?? 0)
             })
           }
         }
       }
     } else if (type === 'debug') {
+      // 诊断面板：debug 每 50 帧（≈0.53s）一条，正好当作 2Hz 刷新 —— 稳定度也在这里统一算，
+      // 避免每帧都碰 store。
+      const d = data as {
+        bufferSize?: number
+        hopSize?: number
+        noiseFloor?: string
+      }
+      const windowSize = Number(d.bufferSize) || 0
+      const hopSize = Number(d.hopSize) || AUDIO_WORKLET_HOP_SIZE
+      // debug 消息只在节点存在时到达 ⇒ 这里的 context 一定可用
+      const sampleRate = audioWorkletNodeRef.current?.context.sampleRate ?? 48000
+      const noiseFloor = Number(d.noiseFloor) || 0
+      setPitchDiagnostics({
+        windowSize,
+        windowMs: frameMsOf(windowSize, sampleRate),
+        hopSize,
+        hopMs: frameMsOf(hopSize, sampleRate),
+        noiseFloor,
+        gate: onsetGateFromNoiseFloor(noiseFloor),
+        minDiff: lastPitchMetricsRef.current.minDiff,
+        tau: lastPitchMetricsRef.current.tau,
+        yinThreshold: lastPitchMetricsRef.current.yinThreshold ?? 0,
+        stability: computePitchStability(stabilityFreqsRef.current),
+      })
       logger.debug('AudioWorklet Debug:', data)
     }
     // 同上：`confidenceThresholdRef` / `isPlayingRef` / `processMatchRef` 是页面传入的 ref。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setDetectedPitch, syncWorkletYinParams])
+  }, [setDetectedPitch, syncWorkletYinParams, reportInputLevel, setPitchDiagnostics])
 
   // 更新 AudioWorklet 消息处理函数的 ref
   useEffect(() => {
@@ -780,12 +1208,18 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
         throw permissionErr
       }
       mediaStreamRef.current = stream
+      // 设备被拔掉时浏览器会结束 track ⇒ 请求页面暂停练习
+      deviceLostHandledRef.current = false
+      stream.getAudioTracks().forEach((track) => track.addEventListener('ended', handleDeviceLost))
       
       // 创建 AudioContext - 与原HTML文件一致，固定48000采样率
       const ctx = new (getAudioContextClass())({
         sampleRate: 48000,
         latencyHint: 'interactive'
       })
+      // 这条 context 平时只做分析（不发声），但「串音自检」的测试音是从它的
+      // `destination` 播出去的 ⇒ 同样要跟随输出设备设置（审计 M4）。
+      void applySelectedOutputDevice(ctx)
       const source = ctx.createMediaStreamSource(stream)
       
       const gainNode = ctx.createGain()
@@ -807,14 +1241,20 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
           logger.debug('startAudioInput: AudioWorklet 模块加载成功, path:', workletPath)
           
           // 创建 AudioWorkletNode
+          // 分析窗：YIN 可解析的最长周期是窗口的一半，窗口装满才算一帧。
+          // 吉他 → 2048（≈43ms，原来写死 4096 白等一倍）；贝斯/七弦低音 → 4096。
+          // 运行中换乐器由 syncWorkletYinParams 经 updateParams.bufferSize 重分配。
+          const analysisWindow = resolveAnalysisWindowSize(instrumentConfig.lowestStringHz, ctx.sampleRate)
+          // hop 实际值要记下来：多帧确认按时间换算帧数（frameMs），写死 512 会在小窗口下翻倍
+          const workletHop = Math.min(AUDIO_WORKLET_HOP_SIZE, Math.max(128, analysisWindow / 4))
+          workletHopSizeRef.current = workletHop
           const workletNode = new AudioWorkletNode(ctx, 'pitch-detection-processor', {
             processorOptions: {
               sampleRate: ctx.sampleRate,
-              // 4096（原 2048）：YIN 可解析的最长周期是 halfBufferSize 个采样，
-              // 2048 只能到 ~46.9Hz，贝斯 E1(41.2)/B0(30.9) 与七弦低 B(61.7，tau=777>684 上限) 都够不到。
-              // hopSize 不变，因此检测刷新率/延迟不变（仍是 512/48000 ≈ 10.7ms 一帧）。
-              bufferSize: 4096,
-              hopSize: 512,
+              bufferSize: analysisWindow,
+              // hop 不超过窗口的 1/4：1024 窗口若仍用 512 只有 50% 重叠，起音判定会变钝；
+              // 2048/4096 保持 512（帧率不变，不会给主线程增加回调压力）。
+              hopSize: workletHop,
               // 用户主动校准过的环境噪声底，作为 worklet 的初值。
               // undefined 时 worklet 自己回落到 0.0005 并由 EMA 慢慢爬 —— 那是「没校准过」的正常路径。
               noiseFloor,
@@ -891,7 +1331,7 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     //    搬进本 hook 后：`runPitchDetection` / `startPitchDetectionWithNodes` 都排在
     //    本回调**之前**，`tunerActive`/`stopTuner` 是显式 option ⇒ 依赖照实写全，
     //    这段历史遗留的例外可以删掉，闭包也不会再陈旧。
-  }, [noiseFloor, audioContext, setAudioInitializing, setAudioError, selectedAudioDevice, inputGain, useAudioWorklet, language, syncWorkletYinParams, setMicEnabled, startPitchDetectionWithNodes, tunerActive, stopTuner])
+  }, [noiseFloor, audioContext, setAudioInitializing, setAudioError, selectedAudioDevice, inputGain, useAudioWorklet, language, syncWorkletYinParams, setMicEnabled, handleDeviceLost, instrumentConfig.lowestStringHz, startPitchDetectionWithNodes, tunerActive, stopTuner])
 
   const stopAudioInput = useCallback(() => {
     // 关麦会拆掉 analyser 所在的链路 ⇒ 正在跑的校准必须中止，否则它会在静默中
@@ -917,7 +1357,10 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
       gainNodeRef.current = null
     }
     if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop())
+      mediaStreamRef.current.getTracks().forEach(track => {
+        track.removeEventListener('ended', handleDeviceLost)
+        track.stop()
+      })
       mediaStreamRef.current = null
     }
     if (audioContext) {
@@ -938,7 +1381,13 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     setMicEnabled(false)
     setDetectedPitch(null)
     setDetectedCents(null)
-  }, [audioContext, setDetectedCents, setDetectedPitch, setMicEnabled])
+    // 电平条归零：关麦后不能停在最后一个读数（那是「还有信号」的假象）
+    setInputLevel(0)
+    // 诊断读数同理：链路拆了就不该再显示上一轮的窗口/门限
+    setPitchDiagnostics(null)
+    stabilityFreqsRef.current = []
+    lastPitchMetricsRef.current = { minDiff: null, tau: null, yinThreshold: null }
+  }, [audioContext, setDetectedCents, setDetectedPitch, setMicEnabled, handleDeviceLost, setInputLevel, setPitchDiagnostics])
 
   // 初始化MIDI - 当开启开关时才申请权限
   useEffect(() => {
@@ -1208,6 +1657,12 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
           const result = event.pitch
           if (!result || result.frequency <= 0) return
 
+          // 陈旧事件丢弃：`timestamp` 是 Rust 侧的采集时刻（epoch ms）。
+          // 积压时（线程被抢占、系统卡顿）晚到的事件已不代表当前声音，判分只会误判。
+          // 老版本后端不填该字段（0/undefined）⇒ 跳过检查，行为与此前一致。
+          const capturedAt = result.timestamp
+          if (typeof capturedAt === 'number' && capturedAt > 0 && Date.now() - capturedAt > STALE_PITCH_EVENT_MS) return
+
           // 与 Web 路径对齐：使用 YIN probability（confidence.yin）而非 overall
           // overall = 0.5*yin + 0.25*harmonic + 0.25*temporal，前 ~400ms temporal 未累积会偏低
           // yin probability 单次好检测即可达 0.85-0.99，与 Web AudioWorklet 路径行为一致
@@ -1290,6 +1745,11 @@ export function useAudioInput(options: UseAudioInputOptions): AudioInputHandle {
     noiseCalibrationProgress,
     calibrateNoiseFloor,
     clearNoiseFloor,
+    gainCalibrating,
+    calibrateGain,
+    setupChecking,
+    setupCheckOutcome,
+    runSetupCheck,
     stopAudioInput,
     cooldownRef,
     isCoolingDownRef,

@@ -10,10 +10,20 @@ import { Badge } from '@/components/ui/badge'
 import { useAppStore } from '@/lib/store'
 import { getEffectiveAudioSettings } from '@/lib/audio-settings-effective'
 import { nativeAudio, type AudioDeviceInfo, type PitchResult, type DeviceChangeEvent } from '@/lib/native-audio'
+import { computePitchStability, pushStabilitySample, type StabilityState } from '@/lib/pitch-diagnostics'
+import { InputLevelMeter } from '@/components/input-level-meter'
 import { toast } from 'sonner'
 
 interface WindowsAudioSettingsProps {
   language: 'zh-CN' | 'en'
+}
+
+/** 稳定度三态 → 本组件内联文案表的键（与 Web 端 settings-audio-section 同一套状态机） */
+const STABILITY_TEXT: Record<StabilityState, string> = {
+  stable: 'stability_stable',
+  slight: 'stability_slight',
+  shaky: 'stability_shaky',
+  unknown: 'stability_unknown',
 }
 
 export const WindowsAudioSettings = memo(function WindowsAudioSettings({ language }: WindowsAudioSettingsProps) {
@@ -33,11 +43,22 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
   const setEnableNotch50 = useAppStore((s) => s.setEnableNotch50)
   const setEnableNotch60 = useAppStore((s) => s.setEnableNotch60)
   const setInputGain = useAppStore((s) => s.setInputGain)
+  const setInputLevel = useAppStore((s) => s.setInputLevel)
   // 音频设置的「有效值」（旧持久化缺字段时兜底）—— 显示与推送共用，唯一真相源
   const eff = getEffectiveAudioSettings(audioSettingsRaw)
   
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([])
   const [lastPitch, setLastPitch] = useState<PitchResult | null>(null)
+  /**
+   * 稳定度用的频率序列。Rust 每次只发一个 PitchResult 快照（没有 worklet 那种
+   * debug 帧），所以要在前端攒最近 N 帧再算 —— 与 Web 端 `computePitchStability`
+   * 完全同一套判据，两边的「稳定度」含义一致。
+   */
+  const stabilityFreqsRef = useRef<number[]>([])
+  useEffect(() => {
+    if (!lastPitch || !Number.isFinite(lastPitch.frequency)) return
+    pushStabilitySample(stabilityFreqsRef.current, lastPitch.frequency)
+  }, [lastPitch])
   const [latency, setLatency] = useState(0)
   const [isInitializing, setIsInitializing] = useState(false)
   const [initError, setInitError] = useState<string | null>(null)
@@ -78,6 +99,22 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
         'detected_note': '检测到的音符',
         'confidence': '置信度',
         'volume': '音量',
+        'input_level_title': '输入电平',
+        'input_level_silent': '无信号',
+        'input_level_low': '信号偏小',
+        'input_level_ok': '正常',
+        'input_level_mic_off': '音频输入未开启',
+        'diagnostics_title': '音高检测诊断',
+        'diagnostics_no_data': '开麦后这里会显示真实读数',
+        'diagnostics_frequency': '频率 / 音分',
+        'diagnostics_yin': 'YIN / 综合置信度',
+        'diagnostics_latency': '延迟',
+        'diagnostics_captured_at': '采集时刻',
+        'diagnostics_stability': '稳定度',
+        'stability_stable': '稳定',
+        'stability_slight': '轻微抖动',
+        'stability_shaky': '抖动明显',
+        'stability_unknown': '样本不足',
         'refresh_devices': '刷新设备',
         'small_buffer': '小 (低延迟)',
         'medium_buffer': '中 (平衡)',
@@ -104,6 +141,22 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
         'detected_note': 'Detected Note',
         'confidence': 'Confidence',
         'volume': 'Volume',
+        'input_level_title': 'Input level',
+        'input_level_silent': 'No signal',
+        'input_level_low': 'Low signal',
+        'input_level_ok': 'Good',
+        'input_level_mic_off': 'Audio input is off',
+        'diagnostics_title': 'Pitch detection diagnostics',
+        'diagnostics_no_data': 'Readings appear once the mic is on',
+        'diagnostics_frequency': 'Frequency / cents',
+        'diagnostics_yin': 'YIN / overall confidence',
+        'diagnostics_latency': 'Latency',
+        'diagnostics_captured_at': 'Captured at',
+        'diagnostics_stability': 'Stability',
+        'stability_stable': 'Stable',
+        'stability_slight': 'Slight drift',
+        'stability_shaky': 'Shaky',
+        'stability_unknown': 'Not enough samples',
         'refresh_devices': 'Refresh Devices',
         'small_buffer': 'Small (Low Latency)',
         'medium_buffer': 'Medium (Balanced)',
@@ -196,11 +249,21 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
       // 开始检测音高
       // 这里不再做「先清旧句柄」的防御：`stopAudio` 已同步清 interval，且上面的
       // 同步互斥封住了重入 ⇒ 旧句柄不可能存活（铁律 14：同一量不做两份判定）。
+      // 电平条：`get_audio_level` 只算 RMS，但它与 `detect_pitch` 共用同一把 pipeline 锁，
+      // 所以每 3 个轮询取一次（≈150ms）—— 对电平条足够，也不至于和检测抢锁。
+      // 口径是**真实 RMS**（Rust 侧 db_spl = 20log10(rms)+94，反算即得），与 Web 端同尺度。
+      let levelTick = 0
       intervalRef.current = setInterval(async () => {
         try {
           const pitch = await nativeAudio.detectPitch()
           if (pitch) {
             setLastPitch(pitch)
+          }
+          levelTick = (levelTick + 1) % 3
+          if (levelTick === 0) {
+            const level = await nativeAudio.getAudioLevel()
+            // 拿不到电平（采集刚停/后端报错）按 0 处理，避免电平条停在旧读数上假装还有信号
+            setInputLevel(level?.rms ?? 0)
           }
           const lat = await nativeAudio.getLatencyMs()
           setLatency(lat)
@@ -216,7 +279,7 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
       startingRef.current = false
       setIsInitializing(false)
     }
-  }, [isCapturing, isInitializing, audioSettings.selectedAudioDevice, audioSettings.sampleRate, audioSettings.audioBackend, language, t, setMicUserPreference])
+  }, [isCapturing, isInitializing, audioSettings.selectedAudioDevice, audioSettings.sampleRate, audioSettings.audioBackend, language, t, setInputLevel, setMicUserPreference])
   
   // 停止音频捕获 - 使用 ref 避免依赖循环
   const stopAudio = useCallback(async () => {
@@ -231,11 +294,13 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
       setMicUserPreference(false)
       setLastPitch(null)
       setActiveBackend('')
+      // 关麦后电平清零，否则电平条停在最后一个读数上
+      setInputLevel(0)
       toast.success(t('audio_inactive'))
     } catch (error) {
       console.error('Failed to stop audio:', error)
     }
-  }, [t, setMicUserPreference])
+  }, [t, setInputLevel, setMicUserPreference])
   
   // 切换音频状态
   const toggleAudio = useCallback(async () => {
@@ -329,6 +394,9 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
       : []),
   ]
   
+  // 每次 lastPitch 变化都会重渲染，顺势重算一次稳定度（<100 个样本，成本可忽略）
+  const stability = computePitchStability(stabilityFreqsRef.current)
+
   return (
     <div className="space-y-4">
       {initError && (
@@ -410,6 +478,11 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
         />
       </div>
       
+      {/* 输入电平：与 Web 设置页同一个组件、同一套三态判定（桌面端数据来自 get_audio_level） */}
+      {isCapturing && (
+        <InputLevelMeter t={t} micEnabled className="p-3 bg-muted rounded-lg" />
+      )}
+
       {/* 音高检测显示 */}
       {isCapturing && lastPitch && (
         <div className="p-3 bg-muted rounded-lg space-y-2">
@@ -430,6 +503,53 @@ export const WindowsAudioSettings = memo(function WindowsAudioSettings({ languag
         </div>
       )}
       
+      {/* 诊断：桌面端没有 worklet 的 debug 帧，但 Rust 的结果自带频率/音分/双置信度/
+          时间戳，足以回答「刚才这个读数可不可信」。与 Web 面板同一入口文案。 */}
+      <details className="p-3 bg-muted rounded-lg" data-testid="tauri-pitch-diagnostics">
+        <summary className="cursor-pointer select-none text-sm text-muted-foreground">
+          {t('diagnostics_title')}
+        </summary>
+        {lastPitch ? (
+          <dl className="space-y-1 pt-2 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('diagnostics_frequency')}</dt>
+              <dd className="font-mono">
+                {lastPitch.frequency.toFixed(2)} Hz · {lastPitch.cents.toFixed(1)}¢
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('diagnostics_yin')}</dt>
+              <dd className="font-mono">
+                {(lastPitch.confidence.yin * 100).toFixed(1)}% / {(lastPitch.confidence.overall * 100).toFixed(1)}%
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('diagnostics_latency')}</dt>
+              <dd className="font-mono">{latency} ms</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('diagnostics_stability')}</dt>
+              <dd className="font-mono">
+                {stability.centsSpread === null
+                  ? t('stability_unknown')
+                  : `±${stability.centsSpread.toFixed(1)}¢ · ${t(STABILITY_TEXT[stability.state])}`}
+              </dd>
+            </div>
+            {/* 采集时刻：前端据此丢弃积压事件（见 hooks/use-audio-input.ts 的 STALE_PITCH_EVENT_MS） */}
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('diagnostics_captured_at')}</dt>
+              <dd className="font-mono">
+                {lastPitch.timestamp
+                  ? new Date(lastPitch.timestamp).toLocaleTimeString()
+                  : '—'}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="pt-2 text-xs text-muted-foreground">{t('diagnostics_no_data')}</p>
+        )}
+      </details>
+
       <div className="border-t border-border/50 pt-4 space-y-4">
         <h5 className="text-sm font-medium flex items-center gap-2">
           <Zap className="h-4 w-4" />

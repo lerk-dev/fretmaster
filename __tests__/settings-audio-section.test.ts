@@ -88,6 +88,9 @@ function defaultProps(over: Record<string, unknown> = {}) {
     noiseCalibrationCountdown: null as number | null,
     noiseCalibrationProgress: null as number | null,
     onCalibrateNoiseFloor: noop,
+    setupChecking: false,
+    setupCheckOutcome: null as 'pass' | 'bleeding' | 'silent' | 'faint' | null,
+    onRunSetupCheck: noop,
     midiEnabled: false,
     onMidiEnabledChange: noop,
     midiDevices: [] as WebMidi.MIDIInput[],
@@ -633,6 +636,41 @@ describe('环境噪声校准', () => {
     p.unmount()
   })
 
+  /** 音频自检（借鉴 Solo 3.0 SetupCheck）：在噪声校准旁边，结论要明确说出来 */
+  it('音频自检：麦克风关闭时按钮禁用（自检必须有输入）', () => {
+    const p = mount({ micEnabled: false })
+    const btn = p.container.querySelector('[data-testid="audio-setup-check"] button') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    p.unmount()
+  })
+
+  it('音频自检：点击回调出去，进行中按钮禁用并显示「正在自检…」', () => {
+    const onRunSetupCheck = vi.fn()
+    const p = mount({ micEnabled: true, onRunSetupCheck })
+    const block = p.container.querySelector('[data-testid="audio-setup-check"]')!
+    const btn = block.querySelector('button') as HTMLButtonElement
+    expect(btn.disabled).toBe(false)
+    p.click(btn)
+    expect(onRunSetupCheck).toHaveBeenCalledTimes(1)
+    p.unmount()
+
+    const running = mount({ micEnabled: true, setupChecking: true })
+    const runningBtn = running.container.querySelector(
+      '[data-testid="audio-setup-check"] button'
+    ) as HTMLButtonElement
+    expect(runningBtn.disabled).toBe(true)
+    expect(runningBtn.textContent).toBe(t('setup_check_running'))
+    running.unmount()
+  })
+
+  it('音频自检：结论文案按 outcome 渲染（串音要单独说清楚）', () => {
+    const p = mount({ micEnabled: true, setupCheckOutcome: 'bleeding' })
+    expect(p.container.querySelector('[data-testid="audio-setup-check"]')!.textContent).toContain(
+      t('setup_check_bleeding')
+    )
+    p.unmount()
+  })
+
   it('倒计时：状态行把 {seconds} 替换成剩余秒数，且不留占位符', () => {
     const p = mount({ micEnabled: true, noiseCalibrating: true, noiseCalibrationCountdown: 3 })
     const lines = status(p)
@@ -659,14 +697,16 @@ describe('环境噪声校准', () => {
     p.unmount()
   })
 
-  it('只在 Web 分支渲染：未挂载与 Tauri 都不出现校准入口', () => {
+  it('未挂载只渲染骨架；校准入口在 Web 与桌面端都出现（桌面走 get_audio_level）', () => {
     const skeleton = mount({ mounted: false })
     expect(skeleton.text()).not.toContain(t('device_noise_calibration'))
     skeleton.unmount()
 
+    // 2026-12-01 语义变更：校准块从 Web 分支里移到分支外 —— 桌面端用 Rust 的
+    // get_audio_level 取真实 RMS，同一套流程与文案。此前桌面只提示「请用下面的设置」。
     const desktop = mount({ isTauri: true })
-    expect(desktop.text()).not.toContain(t('device_noise_calibration'))
-    expect(desktop.text()).not.toContain(t('noise_calib_never'))
+    expect(desktop.text()).toContain(t('device_noise_calibration'))
+    expect(desktop.text()).toContain(t('noise_calib_never'))
     desktop.unmount()
   })
 

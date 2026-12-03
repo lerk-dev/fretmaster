@@ -34,6 +34,12 @@ export interface PitchResult {
     overall: number
   }
   volume_db_spl: number
+  /**
+   * 采集时刻（epoch ms，Rust 侧写入）。用来丢弃积压的陈旧事件：
+   * 晚到太多的事件已不代表当前声音，拿去判分只会误判。
+   * 老版本后端不填 ⇒ 0/undefined，前端跳过该项检查。
+   */
+  timestamp?: number
 }
 
 /** 桌面端音频后端：WASAPI 共享 / WASAPI 独占 / ASIO */
@@ -463,6 +469,14 @@ export async function setPitchThreshold(threshold: number): Promise<void> {
     const invoke = await getInvoke()
     await invoke('set_pitch_threshold', { threshold })
   } catch (error) { console.error('Failed to set pitch threshold:', error) }
+}
+
+export async function setAnalysisWindow(size: number): Promise<void> {
+  if (!isTauri()) return
+  try {
+    const invoke = await getInvoke()
+    await invoke('set_analysis_window', { size })
+  } catch (error) { console.error('Failed to set analysis window:', error) }
 }
 
 export async function setGain(gain: number): Promise<void> {

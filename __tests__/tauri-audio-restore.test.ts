@@ -304,7 +304,9 @@ function sliceInstrumentEffect(): string {
   // 依赖数组的第三项 2026-10-16 由 `user.instrument` 变成 `instrumentName`：搬进 hook 后
   // 页面按值传入当前乐器名（hook 不订阅 store，与 use-tuner 同一约定）。
   // 语义不变 ——「挂载 + 换乐器 + isTauri 翻真」三者都要触发同步。
-  const endAnchor = '}, [instrumentConfig.lowestStringHz, instrumentName, isTauri])'
+  // 2026-12-01 追加 `sampleRate`：桌面端分析窗（setAnalysisWindow）按
+  // `resolveAnalysisWindowSize(lowestStringHz, sampleRate)` 解析，采样率变化时也必须重算。
+  const endAnchor = '}, [instrumentConfig.lowestStringHz, instrumentName, isTauri, sampleRate])'
   const end = SRC.indexOf(endAnchor, start)
   expect(
     end,

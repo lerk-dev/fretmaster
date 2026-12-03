@@ -13,9 +13,6 @@ class PitchDetectionProcessor extends AudioWorkletProcessor {
     this.inputBuffer = new Float32Array(this.bufferSize);
     this.bufferIndex = 0;
 
-    this.overlapBuffer = new Float32Array(this.bufferSize);
-    this.overlapValid = false;
-
     this.frameCount = 0;
     this.lastDetectionTime = 0;
     this.detectionCount = 0;
@@ -97,6 +94,9 @@ class PitchDetectionProcessor extends AudioWorkletProcessor {
           this.minDetectFreq = Math.min(Math.max(data.minDetectFreq, 27.5), this.maxDetectFreq);
         }
         if (data.smoothingFactor !== undefined) this.smoothingFactor = data.smoothingFactor;
+        // 分析窗变化（换乐器）：吉他 2048 / 贝斯 4096，由页面按最低音解析后下发
+        // （lib/pitch-detection.ts 的 resolveAnalysisWindowSize）。
+        if (data.bufferSize !== undefined) this._setBufferSize(data.bufferSize);
         // 用户校准出的环境噪声底：一次性覆盖 EMA 状态（传 null 表示清除、回到默认）
         if (data.noiseFloor !== undefined) {
           const nf = Number(data.noiseFloor);
@@ -115,6 +115,34 @@ class PitchDetectionProcessor extends AudioWorkletProcessor {
         }
       }
     };
+  }
+
+  /**
+   * 换分析窗：保留已有样本，避免切换后重新累积一个整窗（最多 85ms 检不出）。
+   *
+   * 缓冲的布局是「尾部 = 最新样本」（_process 每帧左移 + 尾部追加），
+   * `bufferIndex` 是「距上次检测已累积的样本数」。所以把旧缓冲尾部的 keep 个
+   * **最新**样本搬到新缓冲**尾部**，`bufferIndex` 保持 keep —— 再累积
+   * `hopSize - keep` 个样本就会出第一帧，且窗口内容是连续的真实信号。
+   * 只在 2 的幂且 >= 256 时生效（页面传的是 resolveAnalysisWindowSize 的结果）。
+   */
+  _setBufferSize(size) {
+    const next = Math.floor(Number(size));
+    if (!Number.isFinite(next) || next < 256 || next === this.bufferSize) return;
+    if ((next & (next - 1)) !== 0) return;
+    const old = this.inputBuffer;
+    const filled = Math.min(this.bufferIndex, old.length);
+    const nextBuffer = new Float32Array(next);
+    const keep = Math.min(filled, next);
+    for (let i = 0; i < keep; i++) {
+      nextBuffer[next - keep + i] = old[old.length - keep + i];
+    }
+    this.bufferSize = next;
+    this.inputBuffer = nextBuffer;
+    this.bufferIndex = keep;
+    // 平滑值与八度历史是「旧窗口」的口径，换窗后清掉更干净（它们只影响显示/去八度）
+    this.lastFrequency = null;
+    this.octaveHistory = [];
   }
 
   _createBiquad(type, freq, q) {

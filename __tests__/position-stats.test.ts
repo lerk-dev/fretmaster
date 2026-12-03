@@ -238,3 +238,54 @@ describe('clearPositionStats', () => {
     expect(s[BASS]['1-3']).toMatchObject({ total: 1, correct: 1 })
   })
 })
+
+/**
+ * 练习小结的「下阶段建议」：只读缓存、不触发 IO（小结是同步渲染的）。
+ * 规则：至少答过 2 次 → 正确率升序 → 同率次数多的优先；只取本乐器。
+ */
+describe('getWeakPositions', () => {
+  it('默认门槛 1 次：单次练习里分散点击也能给出建议；只取本乐器', async () => {
+    const m = await fresh()
+    m.recordPositionResult(GUITAR, 0, 3, false)
+    m.recordPositionResult(GUITAR, 0, 3, false) // 0%
+    m.recordPositionResult(GUITAR, 2, 5, true)
+    m.recordPositionResult(GUITAR, 2, 5, false) // 50%
+    m.recordPositionResult(GUITAR, 4, 7, true) // 只答 1 次（100%）→ 仍可入选，排最后
+    m.recordPositionResult(BASS, 1, 1, false)
+    m.recordPositionResult(BASS, 1, 1, false) // 其它乐器 → 不出现
+
+    const weak = m.getWeakPositions(GUITAR, 3)
+    expect(weak.map((r) => `${r.stringIndex}-${r.fret}`)).toEqual(['0-3', '2-5', '4-7'])
+  })
+
+  it('显式提高门槛（minAttempts=2）时跳过只答 1 次的位置', async () => {
+    const m = await fresh()
+    m.recordPositionResult(GUITAR, 0, 3, false)
+    m.recordPositionResult(GUITAR, 0, 3, false)
+    m.recordPositionResult(GUITAR, 4, 7, true) // 1 次 → 被门槛过滤
+
+    expect(m.getWeakPositions(GUITAR, 3, 2).map((r) => r.fret)).toEqual([3])
+  })
+
+  it('正确率相同时，练得多的排前面；limit 生效', async () => {
+    const m = await fresh()
+    m.recordPositionResult(GUITAR, 0, 0, false)
+    m.recordPositionResult(GUITAR, 0, 0, false) // 0% / 2 次
+    m.recordPositionResult(GUITAR, 1, 0, false)
+    m.recordPositionResult(GUITAR, 1, 0, false)
+    m.recordPositionResult(GUITAR, 1, 0, true)
+    m.recordPositionResult(GUITAR, 1, 0, true) // 50%（4 次）
+    m.recordPositionResult(GUITAR, 2, 0, true)
+    m.recordPositionResult(GUITAR, 2, 0, false) // 50%（2 次）
+
+    const weak = m.getWeakPositions(GUITAR, 2)
+    expect(weak).toHaveLength(2)
+    expect(weak[0].stringIndex).toBe(0) // 0% 最差
+    expect(weak[1].stringIndex).toBe(1) // 同为 50% 时次数多的优先
+  })
+
+  it('无记录时返回空数组', async () => {
+    const m = await fresh()
+    expect(m.getWeakPositions(GUITAR)).toEqual([])
+  })
+})

@@ -24,9 +24,9 @@ interface ChordExerciseControlsProps {
   /** 低音音符选择 */
   bass: string
   onBassChange: (v: string) => void
-  /** 演奏顺序 */
-  chordOrder: 'asc' | 'desc' | 'random'
-  onChordOrderChange: (v: 'asc' | 'desc' | 'random') => void
+  /** 演奏顺序（up_down = 上行到顶再折返，对应 Solo 的 "Up & Down"） */
+  chordOrder: 'asc' | 'desc' | 'up_down' | 'random'
+  onChordOrderChange: (v: 'asc' | 'desc' | 'up_down' | 'random') => void
   showFretboard: boolean
   onShowFretboardChange: (v: boolean) => void
   showKeyboard: boolean
@@ -117,19 +117,20 @@ export const ChordExerciseControls = memo(function ChordExerciseControls({
         </div>
 
         {/* 演奏顺序 - segmented */}
-        <div className="w-[150px] sm:w-[168px] space-y-0.5">
+        <div className="w-[200px] sm:w-[220px] space-y-0.5">
           <div className="text-2xs text-muted-foreground leading-3">{t('chord_order')}</div>
           <div className="flex items-center bg-card/30 rounded-md border border-border/30 p-0.5 gap-0.5">
             {[
               { id: "asc", label: t('order_ascending') },
               { id: "desc", label: t('order_descending') },
+              { id: "up_down", label: t('order_up_down') },
               { id: "random", label: t('order_random') },
             ].map((order) => (
               <Button
                 key={order.id}
                 variant={chordOrder === order.id ? "default" : "ghost"}
                 size="sm"
-                onClick={() => onChordOrderChange(order.id as "asc" | "desc" | "random")}
+                onClick={() => onChordOrderChange(order.id as 'asc' | 'desc' | 'up_down' | 'random')}
                 className="h-7 text-xs flex-1 px-1"
               >
                 {order.label}

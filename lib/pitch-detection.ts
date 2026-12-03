@@ -156,6 +156,32 @@ export function detectFloorForLowestHz(lowestHz: number): number {
   return Math.max(MIN_DETECT_FREQ, lowestHz * Math.pow(2, -2 / 12))
 }
 
+// ==================== 分析窗长度（按乐器自适应） ====================
+// YIN 能解析的最长周期是窗口的一半（worklet 的 halfBufferSize 上限），所以窗口至少要装下
+// 「检测下限的一个完整周期」的两倍。Web 端窗口此前固定 4096（≈85ms @48kHz）：
+//   · 吉他 E2 82.41 → 下限 73.42Hz，周期 654 采样 ⇒ 2048 已装 3.1 个周期，4096 纯属浪费；
+//   · 而窗口装满才算一帧，4096 → 2048 直接把这一级延迟减半（≈85ms → ≈43ms）；
+//   · 贝斯 E1 41.2 / 五弦贝斯 B0 30.87 仍必须 4096（2048 时最长只能解析到 46.9Hz）。
+// 桌面端的 Rust 检测固定取 4096 样本（src-tauri/src/audio/pipeline.rs 的 PITCH_BUFFER_SIZE），
+// 与用户设置的采集缓冲是两件事，不套用本函数。
+export const ANALYSIS_WINDOW_MIN = 1024
+export const ANALYSIS_WINDOW_MAX = 4096
+/** 余量系数：窗口装下 2.1 个周期（2 个周期 + 5%），给最低音的相位/漂移留一点余量 */
+const ANALYSIS_WINDOW_PERIOD_MARGIN = 2.1
+
+/**
+ * 由乐器最低空弦频率与采样率解析分析窗长度：2 的幂，区间 [1024, 4096]。
+ * 最低音 / 采样率非法时回落到最大值（宁可多 42ms 延迟，也不要漏掉低音）。
+ */
+export function resolveAnalysisWindowSize(lowestHz: number, sampleRate: number): number {
+  if (!Number.isFinite(lowestHz) || lowestHz <= 0) return ANALYSIS_WINDOW_MAX
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) return ANALYSIS_WINDOW_MAX
+  const needed = Math.ceil((sampleRate * ANALYSIS_WINDOW_PERIOD_MARGIN) / detectFloorForLowestHz(lowestHz))
+  let size = ANALYSIS_WINDOW_MIN
+  while (size < needed && size < ANALYSIS_WINDOW_MAX) size *= 2
+  return Math.min(Math.max(size, ANALYSIS_WINDOW_MIN), ANALYSIS_WINDOW_MAX)
+}
+
 /** 由采样率与可用缓冲长度推出搜索用的 tau 区间 */
 export function detectTauRange(sampleRate: number, maxTauLimit: number): { minTau: number; maxTau: number } {
   const minTau = Math.max(2, Math.floor(sampleRate / MAX_DETECT_FREQ))

@@ -44,6 +44,8 @@ function baseProps(overrides: Partial<JamPlayerProps> = {}): JamPlayerProps {
     volume: 60,
     parts: { drums: true, bass: true, comp: true, click: false },
     onTogglePart: vi.fn(),
+    soloPart: null,
+    onToggleSoloPart: vi.fn(),
     onVolumeChange: vi.fn(),
     onTogglePlay: vi.fn(),
     onStop: vi.fn(),
@@ -140,6 +142,35 @@ describe('JamPlayer：声部混音', () => {
     const p = mount(baseProps({ parts: { drums: false, bass: true, comp: true, click: false } }))
     expect(p.byTestId('jam-part-drums')?.getAttribute('aria-pressed')).toBe('false')
     expect(p.byTestId('jam-part-drums')?.className).toContain('line-through')
+  })
+})
+
+/**
+ * 单独试听（solo）：只听一个声部，用来核对自己正在练的那条线。
+ * 与静音是两套语义（solo 优先于 mute，判定在 lib/jam-mixer.ts），
+ * 组件侧只负责「把意图抛给页面」与「当前 solo 状态可见」。
+ */
+describe('JamPlayer：单独试听（solo）', () => {
+  it('四个 solo 按钮都在，默认全部未按下', () => {
+    const p = mount(baseProps())
+    for (const part of ['drums', 'bass', 'comp', 'click']) {
+      const btn = p.byTestId(`jam-solo-${part}`)
+      expect(btn, `缺少 ${part} 的 solo 按钮`).toBeTruthy()
+      expect(btn?.getAttribute('aria-pressed')).toBe('false')
+    }
+  })
+
+  it('点击按声部回传（页面负责「再点一次取消」）', () => {
+    const onToggleSoloPart = vi.fn()
+    const p = mount(baseProps({ onToggleSoloPart }))
+    p.click(p.byTestId('jam-solo-bass'))
+    expect(onToggleSoloPart).toHaveBeenCalledWith('bass')
+  })
+
+  it('当前 solo 的声部 aria-pressed=true，其余保持 false', () => {
+    const p = mount(baseProps({ soloPart: 'comp' }))
+    expect(p.byTestId('jam-solo-comp')?.getAttribute('aria-pressed')).toBe('true')
+    expect(p.byTestId('jam-solo-drums')?.getAttribute('aria-pressed')).toBe('false')
   })
 })
 

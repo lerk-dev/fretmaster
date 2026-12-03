@@ -255,17 +255,84 @@ describe('processPracticeMatch：音频路径', () => {
     expect(actions.recordPositionStat).not.toHaveBeenCalled()
   })
 
-  it('默认命中后设 800ms 冷却', () => {
+  it('冷却设置关闭（默认）⇒ 命中后不设冷却（历史上这里写死 800ms，设置形同虚设）', () => {
     const cooling = { current: false }
+    const cooldown = { current: null as ReturnType<typeof setTimeout> | null }
     const { feed } = mountAudio({
-      audio: { isCoolingDownRef: cooling, noteConfirmStateRef: { current: createNoteConfirmState() } },
+      audio: {
+        isCoolingDownRef: cooling,
+        cooldownRef: cooldown,
+        noteConfirmStateRef: { current: createNoteConfirmState() },
+      },
+    })
+
+    feed(E2, true)
+    feed(E2)
+    expect(cooling.current).toBe(false)
+    expect(cooldown.current).toBeNull()
+  })
+
+  it('冷却开启 ⇒ 命中后按设置的时长冷却（1000ms 而非写死 800ms）', () => {
+    const cooling = { current: false }
+    const cooldown = { current: null as ReturnType<typeof setTimeout> | null }
+    const { feed } = mountAudio({
+      audio: {
+        isCoolingDownRef: cooling,
+        cooldownRef: cooldown,
+        noteConfirmStateRef: { current: createNoteConfirmState() },
+        cooldownEnabled: true,
+        cooldownDuration: 1000,
+      },
     })
 
     feed(E2, true)
     feed(E2)
     expect(cooling.current).toBe(true)
 
-    act(() => { vi.advanceTimersByTime(800) })
+    act(() => { vi.advanceTimersByTime(799) })
+    expect(cooling.current).toBe(true)
+    act(() => { vi.advanceTimersByTime(201) })
+    expect(cooling.current).toBe(false)
+  })
+
+  it('音程模式答错也走同一冷却入口（五个模式统一）', () => {
+    const cooling = { current: false }
+    const cooldown = { current: null as ReturnType<typeof setTimeout> | null }
+    const exercise = {
+      rootNote: 'E',
+      currentIntervalDisplay: '3',
+      completedIntervals: [] as number[],
+      answered: false,
+      allIntervals: [{ label: '3', semitones: 4 }],
+      interval: { semitones: 4 },
+    }
+    const { feed } = mountAudio({
+      runtime: {
+        isPlaying: true,
+        isPlayingRef: { current: true },
+        activeTab: 'interval',
+        activeTabRef: { current: 'interval' },
+      },
+      audio: {
+        isCoolingDownRef: cooling,
+        cooldownRef: cooldown,
+        noteConfirmStateRef: { current: createNoteConfirmState() },
+        cooldownEnabled: true,
+        cooldownDuration: 1000,
+      },
+      interval: {
+        currentIntervalExercise: exercise as never,
+        currentIntervalExerciseRef: { current: exercise as never },
+      },
+      actions: { triggerWrongFeedback: vi.fn() },
+    })
+
+    // C2（65.41Hz）不是 E 的上方大三度（G#），判定为 miss
+    feed(C2, true, 'C2')
+    feed(C2, false, 'C2')
+
+    expect(cooling.current).toBe(true)
+    act(() => { vi.advanceTimersByTime(1000) })
     expect(cooling.current).toBe(false)
   })
 
@@ -500,6 +567,8 @@ describe('单音全指板：onPracticeCorrect 与位置校验', () => {
             targetNote: 'E',
             targetNoteRef: { current: 'E' },
             onPracticeCorrect,
+            // 单音全指板：整轮就是快速点多个位置 ⇒ 允许连续推进（in-flight 守卫对它豁免）
+            singleNoteMode: true,
           },
           actions,
         }),

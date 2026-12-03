@@ -18,6 +18,9 @@ pub struct AudioPipeline {
     /// 起音检测（原 last_amplitude / amplitude_diff_threshold 两个字段已并入其中）
     onset: ClockedOnsetDetector,
     last_pitch_result: Option<PitchResult>,
+    /// 音高检测的分析窗（采样点数，2 的幂）。由前端按当前乐器下发：
+    /// 吉他 2048（≈43ms @48k）/ 贝斯 4096（≈85ms）。与 Web 端同口径。
+    analysis_window: usize,
 }
 
 impl AudioPipeline {
@@ -35,7 +38,29 @@ impl AudioPipeline {
             agc_release: 0.001,
             onset: ClockedOnsetDetector::new(),
             last_pitch_result: None,
+            analysis_window: 4096,
         }
+    }
+
+    /// 设置分析窗（采样点数）。必须是 1024..=8192 之间的 2 的幂。
+    ///
+    /// 为什么需要它：YIN 可解析的最长周期是窗口的一半，窗口装满才算一帧。
+    /// 吉他最低 E2 82.41Hz（周期 654 @48k）用 2048 已够，固定 4096 只是白等一倍延迟；
+    /// 贝斯 E1 41.2 / 五弦 B0 30.87 则必须 4096。判定口径见前端
+    /// `lib/pitch-detection.ts` 的 `resolveAnalysisWindowSize`（两端必须同源）。
+    pub fn set_analysis_window(&mut self, size: usize) -> Result<(), String> {
+        if !(1024..=8192).contains(&size) || (size & (size - 1)) != 0 {
+            return Err(format!(
+                "Invalid analysis window: {}. Must be a power of two between 1024 and 8192",
+                size
+            ));
+        }
+        self.analysis_window = size;
+        Ok(())
+    }
+
+    pub fn get_analysis_window(&self) -> usize {
+        self.analysis_window
     }
 
     pub fn start_capture(&mut self, device_name: Option<String>, sample_rate: Option<u32>) -> Result<(), String> {
@@ -70,16 +95,14 @@ impl AudioPipeline {
             return None;
         }
 
-        // 音高检测需要足够大的样本数：
-        // - 最低音 E2 ≈ 82Hz，周期 ≈ 586 samples @ 48kHz
-        // - YIN/autocorrelation 至少需要 2-3 个周期，约 1200-1800 samples
-        // - capture.get_buffer_frame_size() 仅 1024（用于 latency），不足以检测低音
-        //   （auto_correlation 检查 frame >= buffer.len() 会返回 0，detect 必然 None）
-        // - ring buffer 容量 16384，取 4096 samples（85ms @ 48kHz）覆盖到 ~60Hz 低音
-        const PITCH_BUFFER_SIZE: usize = 4096;
-        let buffer = self.capture.get_latest_samples(PITCH_BUFFER_SIZE);
+        // 分析窗按当前乐器自适应（见 `set_analysis_window`）：
+        // - 吉他 E2 82.41Hz：2048 采样已装下 3.1 个周期，比固定 4096 少等一半延迟；
+        // - 贝斯 E1 41.2 / 五弦 B0 30.87：必须 4096（2048 时最长只能解析到 ~46.9Hz）；
+        // - `capture.get_buffer_frame_size()` 是采集缓冲（用于 latency），比分析窗小，不能替代它。
+        let buffer_size = self.analysis_window;
+        let buffer = self.capture.get_latest_samples(buffer_size);
 
-        if buffer.len() < PITCH_BUFFER_SIZE {
+        if buffer.len() < buffer_size {
             return None;
         }
 
@@ -87,7 +110,7 @@ impl AudioPipeline {
         let calibration_offset = self.capture.get_calibration_offset();
 
         // 同步 detector 配置（与传入 buffer 大小一致，使 detect 入口检查通过）
-        self.detector.set_buffer_size(PITCH_BUFFER_SIZE);
+        self.detector.set_buffer_size(buffer_size);
 
         // 先 noise gate 再 AGC：避免 AGC 先把噪声放大到 0.15 RMS 导致 noise gate 失效
         let processed = {
@@ -102,7 +125,17 @@ impl AudioPipeline {
 
         self.detector.set_sample_rate(sample_rate);
         self.detector.set_calibration_offset(calibration_offset);
-        let result = self.detector.detect(&processed);
+        let mut result = self.detector.detect(&processed);
+
+        // 采集时间戳（epoch ms）。此前 `PitchResult.timestamp` 恒为 0（只有无音高分支显式写 0），
+        // 前端无法判断一条事件是「刚采的」还是「线程被抢占后积压的」—— 积压事件拿去判分会把
+        // 几百毫秒前的音算到当前目标上。现在每条真实结果都带时刻，前端可据此丢弃陈旧事件。
+        if let Some(ref mut pitch) = result {
+            pitch.timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+        }
 
         if let Some(ref pitch) = result {
             self.last_pitch_result = Some(pitch.clone());

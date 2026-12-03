@@ -19,7 +19,77 @@ import {
 } from '@/components/ui/select'
 import { AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { WindowsAudioSettings } from '@/components/windows-audio-settings'
+import { InputLevelMeter } from '@/components/input-level-meter'
 import { formatNoisePercent, onsetGateFromNoiseFloor, CALIBRATION_SAMPLE_ROUNDS } from '@/lib/noise-calibration'
+import { useAppStore } from '@/lib/store'
+import type { StabilityState } from '@/lib/pitch-diagnostics'
+
+/** 稳定度三态 → i18n 键（字面量表，供 i18n 死键检查识别） */
+const STABILITY_TEXT: Record<StabilityState, string> = {
+  stable: 'stability_stable',
+  slight: 'stability_slight',
+  shaky: 'stability_shaky',
+  unknown: 'stability_unknown',
+}
+
+/**
+ * 音高检测诊断面板：把 worklet 的 debug 读数（分析窗 / 噪声底 / 门限 / CMND / 稳定度）
+ * 直接摆给用户看。用户报「弹了没反应」时，这里能区分「没信号」「信号太小」
+ * 「搜到错误周期」「音高在抖」四种情况，不必再去翻 dev console。
+ *
+ * 自己订阅 store：读数 2Hz 更新，走 prop 会带着整个设置面板一起重渲染。
+ */
+function PitchDiagnosticsPanel({ t }: { t: (key: string) => string }) {
+  const diagnostics = useAppStore((s) => s.pitchDiagnostics)
+
+  return (
+    <details className="rounded-lg border border-border/50 p-2" data-testid="pitch-diagnostics">
+      <summary className="cursor-pointer select-none text-sm text-muted-foreground">
+        {t('diagnostics_title')}
+      </summary>
+      {!diagnostics ? (
+        <p className="pt-2 text-xs text-muted-foreground">{t('diagnostics_no_data')}</p>
+      ) : (
+        <dl className="space-y-1 pt-2 text-xs">
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">{t('diagnostics_window')}</dt>
+            <dd className="font-mono">{diagnostics.windowSize} · {diagnostics.hopMs.toFixed(1)}ms</dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">{t('diagnostics_latency')}</dt>
+            <dd className="font-mono">
+              {(diagnostics.windowMs + diagnostics.hopMs).toFixed(0)} ms
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">{t('diagnostics_gate')}</dt>
+            <dd className="font-mono">
+              {diagnostics.noiseFloor.toFixed(5)} / {diagnostics.gate.toFixed(5)}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">{t('diagnostics_cmnd')}</dt>
+            <dd className="font-mono">
+              {diagnostics.minDiff === null ? '—' : diagnostics.minDiff.toFixed(3)}
+              {' / '}
+              {diagnostics.yinThreshold.toFixed(2)}
+              {diagnostics.tau !== null && ` · τ${diagnostics.tau}`}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-foreground">{t('diagnostics_stability')}</dt>
+            <dd className="font-mono">
+              {diagnostics.stability.centsSpread === null
+                ? t('stability_unknown')
+                : `±${diagnostics.stability.centsSpread.toFixed(1)}¢ · ${t(STABILITY_TEXT[diagnostics.stability.state])}`}
+            </dd>
+          </div>
+          <p className="text-muted-foreground/60">{t('diagnostics_hint')}</p>
+        </dl>
+      )}
+    </details>
+  )
+}
 
 interface SettingsAudioSectionProps {
   t: (key: string) => string
@@ -68,6 +138,13 @@ interface SettingsAudioSectionProps {
   /** 采样进度（已采轮数）；null = 不在采样阶段 */
   noiseCalibrationProgress: number | null
   onCalibrateNoiseFloor: () => void
+  /** 自动增益采样中 */
+  gainCalibrating: boolean
+  onCalibrateGain: () => void
+  /** 音频自检（借鉴 Solo 3.0 SetupCheck）：确认麦克风能用、外放不串音 */
+  setupChecking: boolean
+  setupCheckOutcome: 'pass' | 'bleeding' | 'silent' | 'faint' | null
+  onRunSetupCheck: () => void
   /** MIDI */
   midiEnabled: boolean
   onMidiEnabledChange: (v: boolean) => void
@@ -110,6 +187,11 @@ export function SettingsAudioSection({
   noiseCalibrationCountdown,
   noiseCalibrationProgress,
   onCalibrateNoiseFloor,
+  gainCalibrating,
+  onCalibrateGain,
+  setupChecking,
+  setupCheckOutcome,
+  onRunSetupCheck,
   midiEnabled,
   onMidiEnabledChange,
   midiDevices,
@@ -299,7 +381,19 @@ export function SettingsAudioSection({
             step={10}
             disabled={!micEnabled}
           />
+          {/* 桌面端有 Rust AGC；Web 端只能手拖滑块，用户不知道拖到哪 —— 一键按峰值定量 */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full"
+            disabled={!micEnabled || gainCalibrating}
+            onClick={onCalibrateGain}
+          >
+            {gainCalibrating ? t('auto_gain_running') : t('auto_gain_start')}
+          </Button>
         </div>
+        {/* 输入电平条：信号太小/没进来时这里会明确说出来，避免「弹了没反应」只能靠猜 */}
+        <InputLevelMeter t={t} micEnabled={micEnabled} />
         <div className="space-y-2">
           <div className="flex justify-between text-sm">
             <span className="text-muted-foreground">{t('device_pitch_algorithm')}</span>
@@ -342,37 +436,75 @@ export function SettingsAudioSection({
               : 'Lower = easier to trigger (soft picking), higher = stricter'}
           </p>
         </div>
-        {/* 环境噪声校准：主动量一次房间底噪，测量口径见 lib/noise-calibration.ts。
-            量出的值作为 worklet/TS 噪声底的起点，避免换到嘈杂房间后的头十几秒门限偏低而误检。
-            只出现在 Web 分支：桌面版走 Rust cpal，Web Audio 的 analyser 不在采集链路上。 */}
-        <div className="space-y-2 rounded-lg border border-border/50 p-2">
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-muted-foreground">{t('device_noise_calibration')}</span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {noiseFloor !== undefined ? formatNoisePercent(noiseFloor) : t('noise_calib_never')}
-            </span>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full"
-            disabled={!micEnabled || noiseCalibrating}
-            onClick={onCalibrateNoiseFloor}
-          >
-            {noiseCalibrating ? t('noise_calib_running') : t('noise_calib_start')}
-          </Button>
-          <p className="text-xs text-muted-foreground min-h-4" role="status" aria-live="polite">
-            {calibrationStatus}
-          </p>
-          {noiseFloor !== undefined && (
-            <p className="text-xs text-muted-foreground/60">
-              {t('noise_calib_gate').replace('{gate}', formatNoisePercent(onsetGateFromNoiseFloor(noiseFloor)))}
-            </p>
-          )}
-        </div>
+        {/* 诊断面板：只在 Web 分支（桌面端 Rust 路径不发 debug 消息） */}
+        <PitchDiagnosticsPanel t={t} />
       </div>
     )}
-    
+
+    {/* 环境噪声校准：放在 Web/桌面分支**之外**，两端同一套流程与文案。
+        Web 从 analyser 取帧，桌面从 Rust 的 get_audio_level 取真实 RMS（同一条采集链）。
+        量出的值作为 noiseFloor 起点，避免换到嘈杂房间后的头十几秒门限偏低而误检。
+        仍受 mounted 约束：未挂载时只渲染骨架，避免 SSR 与水合后不一致。 */}
+    {mounted && (
+    <div className="space-y-2 rounded-lg border border-border/50 p-2">
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-muted-foreground">{t('device_noise_calibration')}</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          {noiseFloor !== undefined ? formatNoisePercent(noiseFloor) : t('noise_calib_never')}
+        </span>
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-full"
+        disabled={!micEnabled || noiseCalibrating}
+        onClick={onCalibrateNoiseFloor}
+      >
+        {noiseCalibrating ? t('noise_calib_running') : t('noise_calib_start')}
+      </Button>
+      <p className="text-xs text-muted-foreground min-h-4" role="status" aria-live="polite">
+        {calibrationStatus}
+      </p>
+      {noiseFloor !== undefined && (
+        <p className="text-xs text-muted-foreground/60">
+          {t('noise_calib_gate').replace('{gate}', formatNoisePercent(onsetGateFromNoiseFloor(noiseFloor)))}
+        </p>
+      )}
+    </div>
+    )}
+
+    {/* 音频自检：播放 3 个短音，判断「麦克风能用」与「外放是否串进麦克风」。
+        串音会让练习静默误判（把伴奏当成你弹对了），所以结论要明确说出来。
+        与校准块一样放在分支外：桌面端用 Rust 采集 + Web Audio 播放，判据完全共用。 */}
+    {mounted && (
+    <div className="space-y-2 rounded-lg border border-border/50 p-2" data-testid="audio-setup-check">
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-muted-foreground">{t('setup_check_title')}</span>
+        {setupCheckOutcome && (
+          <span
+            className={`text-xs ${
+              setupCheckOutcome === 'pass' ? 'text-emerald-500' : 'text-amber-500'
+            }`}
+          >
+            {t(`setup_check_${setupCheckOutcome}`)}
+          </span>
+        )}
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-full"
+        disabled={!micEnabled || setupChecking}
+        onClick={onRunSetupCheck}
+      >
+        {setupChecking ? t('setup_check_running') : t('setup_check_run')}
+      </Button>
+      <p className="text-xs text-muted-foreground min-h-4" role="status" aria-live="polite">
+        {t('setup_check_hint')}
+      </p>
+    </div>
+    )}
+
     <Separator className="my-1" />
     <div className="text-xs font-medium text-muted-foreground flex items-center gap-1.5 pt-1">
       <Piano className="h-3.5 w-3.5" />

@@ -36,6 +36,9 @@ export function makeAnswerOptions(overrides: DeepPartial<UsePracticeMatchOptions
       isCoolingDownRef: ref(false),
       cooldownRef: ref(null),
       noteConfirmStateRef: ref(null),
+      // 默认与 store 一致：冷却关闭 ⇒ 判定处按 0ms 处理（不冷却）
+      cooldownEnabled: false,
+      cooldownDuration: 1000,
     },
     practice: {
       targetNoteRef: ref(null),

@@ -223,6 +223,41 @@ describe('PracticeSummaryDialog', () => {
     })
   })
 
+  describe('下阶段建议（增强）', () => {
+    const weakNode = () => document.body.querySelector('[data-testid="practice-summary-weak"]')
+
+    it('有弱项时渲染列表：弦号 1 起、正确率取整', () => {
+      const p = mount({
+        data: {
+          correct: 3,
+          total: 10,
+          duration: 60,
+          weakPositions: [
+            { stringIndex: 0, fret: 3, total: 5, correct: 1 },
+            { stringIndex: 2, fret: 5, total: 4, correct: 3 },
+          ],
+        },
+      })
+      const block = weakNode()
+      expect(block).toBeTruthy()
+      // stringIndex 0 → 「1 弦」；1/5 = 20%
+      expect(block!.textContent).toContain('1 弦 3 品')
+      expect(block!.textContent).toContain('20%')
+      expect(block!.textContent).toContain('3 弦 5 品')
+      expect(block!.textContent).toContain('75%')
+      p.unmount()
+    })
+
+    it('没有弱项（省略 / 空数组）时不渲染该区块', () => {
+      const p = mount()
+      expect(weakNode()).toBeNull()
+      p.unmount()
+      const q = mount({ data: { correct: 1, total: 1, duration: 10, weakPositions: [] } })
+      expect(weakNode()).toBeNull()
+      q.unmount()
+    })
+  })
+
   describe('两个按钮', () => {
     it('「关闭」走 onClose（未传时回退 onOpenChange(false)）', () => {
       const p = mount()

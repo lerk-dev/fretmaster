@@ -24,6 +24,8 @@ const { mockNative, mockToast } = vi.hoisted(() => ({
     stopAudioCapture: vi.fn(),
     detectPitch: vi.fn(),
     getLatencyMs: vi.fn(),
+    // 电平条：采集期间每 3 个轮询读一次真实 RMS（缺它会抛错并掐掉 finish 之后的调用）
+    getAudioLevel: vi.fn(async () => ({ rms: 0.01 })),
     getAudioStatus: vi.fn(),
     listenDeviceChanges: vi.fn(),
     unlistenDeviceChanges: vi.fn(),
@@ -458,9 +460,11 @@ describe('WindowsAudioSettings — 采集开关完整链路', () => {
   it('采集期间每 50ms 拉一次音高与延迟，并渲染到面板', async () => {
     primeCapture()
     mockNative.detectPitch.mockResolvedValue({
+      frequency: 440,
       note: 'A',
       octave: 4,
-      confidence: { overall: 0.905 },
+      cents: 0,
+      confidence: { yin: 0.95, overall: 0.905 },
       volume_db_spl: -18.24,
     } as never)
     mockNative.getLatencyMs.mockResolvedValue(11.23)
@@ -484,7 +488,8 @@ describe('WindowsAudioSettings — 采集开关完整链路', () => {
     primeCapture()
     // 第一拍检测到，第二拍静音（返回 null）
     mockNative.detectPitch.mockResolvedValueOnce({
-      note: 'A', octave: 4, confidence: { overall: 0.9 }, volume_db_spl: -20,
+      frequency: 440, note: 'A', octave: 4, cents: 0,
+      confidence: { yin: 0.95, overall: 0.9 }, volume_db_spl: -20,
     } as never)
     await mount()
     await clickSwitch()
@@ -499,7 +504,8 @@ describe('WindowsAudioSettings — 采集开关完整链路', () => {
   it('关闭：清轮询、调 stopAudioCapture、micEnabled=false、清掉音高与后端并弹提示', async () => {
     primeCapture()
     mockNative.detectPitch.mockResolvedValue({
-      note: 'A', octave: 4, confidence: { overall: 0.9 }, volume_db_spl: -20,
+      frequency: 440, note: 'A', octave: 4, cents: 0,
+      confidence: { yin: 0.95, overall: 0.9 }, volume_db_spl: -20,
     } as never)
     mockNative.getLatencyMs.mockResolvedValue(2)
     await mount()

@@ -144,6 +144,43 @@ describe('AudioWorklet 音高检测处理器（探针）', () => {
     expect(h.processor.yinProbabilityCliff).toBeCloseTo(0.1, 9)
   })
 
+  it('换分析窗保留最新样本（放在新缓冲尾部），不从零重新累积一个整窗', () => {
+    const local = loadProcessor({ sampleRate: SR, bufferSize: 2048, hopSize: 512, minDetectFreq: 73.42 })
+    const old = local.processor.inputBuffer
+    for (let i = 0; i < old.length; i++) old[i] = i
+    local.processor.bufferIndex = 300
+
+    local.processor._setBufferSize(4096)
+
+    expect(local.processor.bufferSize).toBe(4096)
+    expect(local.processor.bufferIndex).toBe(300)
+    // 尾部 = 最新：旧缓冲尾部 300 个样本必须落到新缓冲的尾部（不是头部）
+    expect(local.processor.inputBuffer[4095]).toBe(old.length - 1)
+    expect(local.processor.inputBuffer[4096 - 300]).toBe(old.length - 300)
+    // 头部零填充：那些位置对应的更早样本已丢弃
+    expect(local.processor.inputBuffer[0]).toBe(0)
+  })
+
+  it('updateParams.bufferSize 能重分配分析窗，换乐器后仍能检出（吉他 2048 ↔ 贝斯 4096）', () => {
+    const local = loadProcessor({ sampleRate: SR, bufferSize: 2048, hopSize: 512, minDetectFreq: 73.42 })
+    local.processor.port.onmessage!({ data: { type: 'updateParams', data: { bufferSize: 4096 } } })
+    expect(local.processor.bufferSize).toBe(4096)
+    expect(local.processor.inputBuffer.length).toBe(4096)
+    // 换窗保留已累积的样本；此时还没喂过数据（bufferIndex=0）⇒ 仍是 0
+    expect(local.processor.bufferIndex).toBe(0)
+
+    // 非 2 的幂不下发（页面只传 resolveAnalysisWindowSize 的结果）
+    local.processor.port.onmessage!({ data: { type: 'updateParams', data: { bufferSize: 3000 } } })
+    expect(local.processor.bufferSize).toBe(4096)
+
+    local.processor.port.onmessage!({
+      data: { type: 'updateParams', data: { threshold: 0.1, probabilityCliff: 0.1, minDetectFreq: 73.42 } },
+    })
+    drive(local, synth(110, 0.05, 4096))
+    const hits = drive(local, synth(110, 0.05, 4096 * 3))
+    expect(hits.some((m) => Math.abs(m.data.frequency! - 110) < 2)).toBe(true)
+  })
+
   it('A2 110Hz（常规参数 0.1/0.1）能被正确检测', () => {
     drive(h, synth(110, 0.05, 2048)) // 预热一整窗，让噪声底/滤波器状态稳定
     const hits = drive(h, synth(110, 0.05, 2048 * 4))

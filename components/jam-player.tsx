@@ -37,6 +37,9 @@ export interface JamPlayerProps {
   /** 各声部开关 */
   parts: JamParts
   onTogglePart: (part: JamPart) => void
+  /** 正在单独试听的声部（null = 不 solo） */
+  soloPart: JamPart | null
+  onToggleSoloPart: (part: JamPart) => void
   onVolumeChange: (volume: number) => void
   onTogglePlay: () => void
   onStop: () => void
@@ -86,6 +89,8 @@ export function JamPlayer({
   volume,
   parts,
   onTogglePart,
+  soloPart,
+  onToggleSoloPart,
   onVolumeChange,
   onTogglePlay,
   onStop,
@@ -244,6 +249,28 @@ export function JamPlayer({
                 parts[part]
                   ? 'border-primary/60 bg-primary/15 text-primary'
                   : 'border-border/50 bg-secondary/30 text-muted-foreground/70 line-through'
+              }`}
+            >
+              {t(PART_LABEL_KEY[part])}
+            </button>
+          ))}
+        </div>
+
+        {/* 单独试听（solo）：只听某一个声部，用来核对自己在练的那条线 */}
+        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5" data-testid="jam-solo">
+          <span className="text-2xs text-muted-foreground">{t('jam_part_solo')}</span>
+          {PART_ORDER.map((part) => (
+            <button
+              key={part}
+              type="button"
+              onClick={() => onToggleSoloPart(part)}
+              aria-pressed={soloPart === part}
+              aria-label={`${t('jam_part_solo')} ${t(PART_LABEL_KEY[part])}`}
+              data-testid={`jam-solo-${part}`}
+              className={`rounded-full border px-2 py-0.5 text-2xs transition-colors ${
+                soloPart === part
+                  ? 'border-primary bg-primary/20 text-primary font-semibold'
+                  : 'border-border/50 bg-secondary/20 text-muted-foreground/70'
               }`}
             >
               {t(PART_LABEL_KEY[part])}

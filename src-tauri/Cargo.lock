@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "fretmaster"
-version = "0.2.245"
+version = "0.2.284"
 dependencies = [
  "anyhow",
  "chrono",

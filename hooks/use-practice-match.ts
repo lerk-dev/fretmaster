@@ -30,6 +30,12 @@ import type { NoteConfirmState } from '@/lib/note-confirm'
 import type { CellPos } from '@/lib/single-note-tour'
 
 /**
+ * 点击路径「判定 → 100ms 后推进」的 in-flight 窗口（ms）。
+ * 窗口内再次点击只更新颜色/反馈音，不再排第二个推进 —— 否则会用旧 step 重复推进。
+ */
+const PENDING_ADVANCE_WINDOW_MS = 150
+
+/**
  * usePracticeMatch —— 音频答题路径（processPracticeMatch）的唯一真相源。
  *
  * 五个模式（practice / interval / scale / chord_exercise / chord）的判定 + 计分 + 推进 + 冷却。
@@ -48,7 +54,9 @@ import type { CellPos } from '@/lib/single-note-tour'
  * 1. 原函数尾部有一段 `eslint-disable-next-line react-hooks/exhaustive-deps` + 只列了一半的
  *    deps。已删除，deps **照实写全**（45 项）—— 所有 ref/setter 身份恒定，写全只影响
  *    useCallback 的重建频率，无行为差异（同 C2 修掉 startAudioInput 的「deps 谎言」）。
- * 2. `cooldownRef` 的 800ms 冷却、各分支的推进目标全部逐字保留。
+ * 2. 冷却的时长不再写死 800ms：五个模式统一走 `startCooldown()`，时长来自设置
+ *    （`cooldownEnabled ? cooldownDuration : 0`，见 2026-12-02 审计 H1）；
+ *    各分支的推进目标仍逐字保留。
  *
  * 调用点必须在 `useAudioInput` **之后**：noteConfirmStateRef / cooldownRef / isCoolingDownRef
  * 来自它的返回值（C2 的装配顺序，护栏 hooks-deps-safety.test.ts）。
@@ -97,6 +105,13 @@ export interface AnswerAudioDeps {
   isCoolingDownRef: { current: boolean }
   cooldownRef: { current: ReturnType<typeof setTimeout> | null }
   noteConfirmStateRef: { current: NoteConfirmState | null }
+  /**
+   * 设置里的「答题冷却」开关与时长（store 的 practice 分支）。
+   * 关闭 ⇒ 0ms（不冷却）；开启 ⇒ 用 `cooldownDuration` 替换历史上的写死 800ms。
+   * 🚨 单音全指板仍用 `practice.hitCooldownMs = 0` 覆盖 —— 整轮同一个音名，必须能连续弹。
+   */
+  cooldownEnabled: boolean
+  cooldownDuration: number
 }
 
 export interface AnswerPracticeDeps {
@@ -124,16 +139,24 @@ export interface AnswerPracticeDeps {
     octave?: number
   }) => boolean
   /**
-   * 找音练习命中后的冷却时长（ms）。缺省 800。
+   * 找音练习命中后的冷却时长（ms）。缺省跟随设置：`cooldownEnabled ? cooldownDuration : 0`。
    *
    * 🚨 「单音全指板」必须传 0：整轮都在弹同一个音名，用户就是要**连续**弹多个位置。
-   *    800ms 冷却期间收音链路连帧都不往下送（`use-audio-input` 的
+   *    冷却期间收音链路连帧都不往下送（`use-audio-input` 的
    *    `!isCoolingDownRef.current` 守卫），于是第二下拨弦的**起音信号被整帧丢掉**，
    *    表现为「弹完一个，第二个要等很久 / 干脆没反应」。
    *    去掉冷却不会重复计分：同一个音仍受 `confirmNote` 的 `firedNote` 锁约束
    *    （见 lib/note-confirm.ts + lib/note-release.ts）。
    */
   hitCooldownMs?: number
+  /**
+   * 「单音全指板」模式。影响两处：
+   *
+   * 1. **逐位置统计由页面记账**（`advanceSingleNote` 用真实落点记一次）⇒ 判定层不再记，
+   *    否则同一次命中会双倍增长（`lib/position-stats.ts` 的「少于 3 次不算掌握」被提前突破）。
+   * 2. **点击允许连续推进**：整轮是在快速点多个位置，不能被 100ms 的 in-flight 守卫挡住。
+   */
+  singleNoteMode?: boolean
 }
 
 export interface AnswerIntervalDeps {
@@ -196,7 +219,7 @@ export interface AnswerChordDeps {
    * `asc` / `desc` 现在会**按实际音高**校验：下一个音必须比上一个弹对的音更高/更低；
    * `random` 不判方向。没有绝对音高（老硬件/MIDI 无八度）时自动退回只看音级。
    */
-  chordExerciseOrder: 'asc' | 'desc' | 'random'
+  chordExerciseOrder: 'asc' | 'desc' | 'up_down' | 'random'
 }
 
 export interface AnswerActionsDeps {
@@ -305,12 +328,14 @@ function chordExerciseSignatureOf(
  * `random` 不判方向；拿不到音高 ⇒ 不判。
  */
 function isChordExerciseDirectionOk(
-  order: 'asc' | 'desc' | 'random',
+  order: 'asc' | 'desc' | 'up_down' | 'random',
   midi: number | null,
   last: { signature: string; midi: number } | null,
   signature: string,
 ): boolean {
-  if (order === 'random' || midi === null) return true
+  // `up_down` 在折返点之后方向反转，单帧无法判断「该比上一个高还是低」；
+  // 序列本身已按「上行 + 折返」排好，step 推进就是顺序约束 ⇒ 这里不额外判方向。
+  if (order === 'random' || order === 'up_down' || midi === null) return true
   if (!last || last.signature !== signature) return true
   return order === 'asc' ? midi > last.midi : midi < last.midi
 }
@@ -324,10 +349,11 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
   } = runtime
   const {
     isCoolingDownRef, cooldownRef, noteConfirmStateRef,
+    cooldownEnabled, cooldownDuration,
   } = audio
   const {
     targetNoteRef, targetNote, generateNewTargetRef, generateNewTarget,
-    isPracticePositionAllowed, onPracticeCorrect, hitCooldownMs,
+    isPracticePositionAllowed, onPracticeCorrect, hitCooldownMs, singleNoteMode,
   } = practice
   const {
     currentIntervalExerciseRef, currentIntervalExercise, setCurrentIntervalExercise, setIntervalPracticeStep,
@@ -369,6 +395,30 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
    * 同样带 `signature`，换和弦（目标和弦 / 音级序列变化）后旧基准不起作用。
    */
   const chordExerciseLastMidiRef = useRef<{ signature: string; midi: number } | null>(null)
+  /**
+   * 点击路径「100ms 后推进」的 in-flight 时间戳（审计 A4）。
+   * `null` = 没有待推进的点击；用时间戳而不是布尔，页面清定时器后不会永久卡住。
+   */
+  const pendingAdvanceAtRef = useRef<number | null>(null)
+
+  /**
+   * 答题冷却的**唯一入口**：命中与未命中都从这里挂定时器。
+   *
+   * 为什么必须统一：`isCoolingDownRef` 是收音链路的总闸门（`use-audio-input` 里
+   * 冷却中整帧都不往下送），每个模式各写一份 setTimeout 时，漏掉的那个模式
+   * 就等于「设置里的冷却对它无效」—— 正是 2026-12-02 审计的 H1。
+   * `ms <= 0` = 不冷却（设置关闭 / 单音全指板）。
+   */
+  const startCooldown = useCallback((ms: number) => {
+    if (!(ms > 0)) return
+    // 上一轮可能还没到期：先清掉，避免旧定时器提前把新冷却解除。
+    if (cooldownRef.current !== null) clearTimeout(cooldownRef.current)
+    isCoolingDownRef.current = true
+    cooldownRef.current = setTimeout(() => {
+      isCoolingDownRef.current = false
+      cooldownRef.current = null
+    }, ms)
+  }, [cooldownRef, isCoolingDownRef])
 
   const processPracticeMatch = useCallback(({ frequency, note, probability, isNoteOnset, rawFrequency, frameMs }: DetectedPitchForMatch) => {
     const currentIsPlaying = isPlayingRef.current
@@ -415,9 +465,13 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
       //    两个后果都是静默的：Mic 用户的正确率恒 100%（分母只有命中），
       //    且逐位置掌握度永远不会出现「未掌握」。而 MIDI 路径两条都记（见
       //    `handleMIDINoteInput` 的 practice 分支）⇒ 同一件事两种统计口径。
-      recordPositionStat(matched)
+      // 单音全指板：页面在 `advanceSingleNote` 里按**真实落点**记账，这里跳过，
+      // 否则同一次命中会被记两次（审计 2026-12-03 A2）。
+      if (!singleNoteMode) recordPositionStat(matched)
       const practiceDelta = scoreDeltaFor(matched)
       setScore(prev => ({ correct: prev.correct + practiceDelta.correct, total: prev.total + practiceDelta.total }))
+      // 冷却时长：单音全指板显式传 0；其余按设置（关闭 ⇒ 0）。
+      const practiceCooldownMs = hitCooldownMs ?? (cooldownEnabled ? cooldownDuration : 0)
       if (matched) {
         logger.debug('找音练习匹配成功:', note, '音分差:', adjustedCents.toFixed(1))
         triggerCorrectFeedback(note)
@@ -429,21 +483,16 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         if (!handled && generateNewTargetRef.current) {
           generateNewTargetRef.current()
         }
-        // 冷却 0 = 不设冷却（单音全指板：整轮同一个音名，必须能连续弹）。
+        // 冷却 0 = 不设冷却（单音全指板：整轮同一个音名，必须能连续弹；设置关闭同理）。
         // 重复计分由 `confirmNote` 的 firedNote 锁挡住，见 practice.hitCooldownMs 的说明。
-        const practiceCooldownMs = hitCooldownMs ?? 800
-        if (practiceCooldownMs > 0) {
-          isCoolingDownRef.current = true
-          cooldownRef.current = setTimeout(() => {
-            isCoolingDownRef.current = false
-            cooldownRef.current = null
-          }, practiceCooldownMs)
-        }
+        startCooldown(practiceCooldownMs)
       } else {
         // 找音练习弹了别的音：给一个轻量反馈（右上角胶囊）。
         // 之前这里是静默的 —— 单音全指板里用户分不清「弹错了」「弹了别的音」还是「没识别到」。
-        // 只做视觉提示，不改判定、不加惩罚（计分已经在上面按 matched 记过）。
+        // 只做视觉提示，不改判定、不加惩罚（计分已经在上面按 matched 记过）；
+        // 冷却与命中同一入口，否则「设置里的冷却」对答错这一半不生效（审计 H1）。
         triggerWrongFeedback(note)
+        startCooldown(practiceCooldownMs)
       }
     } else if (currentActiveTab === 'interval') {
       // 音程练习 - 使用音分差匹配
@@ -476,6 +525,9 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         if (!isIntervalDirectionOk(exercise, matchedInterval, playedMidi, intervalRootMidiRef.current)) {
           const delta = scoreDeltaFor(false)
           setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+          // 音级对了但方向反了 = 答错：视觉反馈 + 冷却都必须走（审计 M1 / H1）
+          triggerWrongFeedback(note)
+          startCooldown(cooldownEnabled ? cooldownDuration : 0)
           return
         }
         // 先找根音：用户弹下的根音音高就是本题「相对上下行」的基准
@@ -509,6 +561,10 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         // 音程模式只在**整题完成**时计正分（与 MIDI 路径一致），未命中则记一次失败。
         const delta = scoreDeltaFor(false)
         setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+        // 审计 M1：四个模式的 miss 分支此前只计分不给反馈 ⇒ 页面里的「答错重播语境音」永不触发。
+        triggerWrongFeedback(note)
+        // 审计 H1：冷却按设置走（关闭 ⇒ 0ms）
+        startCooldown(cooldownEnabled ? cooldownDuration : 0)
       }
     } else if (currentActiveTab === 'scale') {
       // 音阶练习 - 使用音分差匹配
@@ -568,6 +624,9 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         setScaleCombo(0)
         const delta = scoreDeltaFor(false)
         setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+        // 审计 M1 / H1：反馈与冷却都走统一入口
+        triggerWrongFeedback(note)
+        startCooldown(cooldownEnabled ? cooldownDuration : 0)
       }
     } else if (currentActiveTab === 'chord_exercise') {
       // 和弦练习 - 使用音分差匹配
@@ -629,6 +688,9 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         // 答错了 —— 口径见 `lib/answer-judge.ts::scoreDeltaFor`（答错也进分母）
         const delta = scoreDeltaFor(false)
         setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+        // 审计 M1 / H1：反馈与冷却都走统一入口（方向不对也算错，见上面的 directionOk）
+        triggerWrongFeedback(note)
+        startCooldown(cooldownEnabled ? cooldownDuration : 0)
       }
     } else if (currentActiveTab === 'chord') {
       // 和弦转换练习 - 使用音分差匹配
@@ -641,8 +703,12 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
       if (shouldVoiceLeadRef.current && lastChordNoteRef.current) {
         degrees = applyVoiceLeading(degrees, currentChord.root, lastChordNoteRef.current)
       }
-      const currentStep = chordDegreeCurrentStepRef.current
-      if (currentStep >= degrees.length) return
+      // 🚨 练习中改 level / voice leading 会让音级数变少 ⇒ step 越界。
+      //    以前直接 `return`（每帧静默丢弃：弹对没反应、不计分），而 MIDI / 点击走
+      //    membership 判定不受 step 影响 ⇒ 同一动作两条路径结论相反（审计 A6）。
+      //    这里收敛到最后一个音级，至少能继续推进、并在完成后自然换和弦。
+      const currentStep = Math.min(chordDegreeCurrentStepRef.current, degrees.length - 1)
+      if (currentStep < 0) return
 
       const currentDegree = degrees[currentStep]
       if (!currentDegree) return
@@ -663,7 +729,6 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
 
       if (matched) {
         logger.debug('和弦转换练习匹配成功:', note, '度数:', currentDegree, '音分差:', adjustedCents.toFixed(1))
-        isCoolingDownRef.current = true
         triggerCorrectFeedback(note)
         const nextStep = currentStep + 1
         if (nextStep >= degrees.length) {
@@ -679,19 +744,20 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
           const delta = scoreDeltaFor(true)
           setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
         }
-        cooldownRef.current = setTimeout(() => {
-          isCoolingDownRef.current = false
-          cooldownRef.current = null
-        }, 800)
+        // 历史上这里写死 800ms（且只在命中后设，`isCoolingDownRef` 提前置位）。
+        // 改为与其它四个模式同一入口，时长跟随设置（关闭 ⇒ 0ms）—— 审计 H1。
+        startCooldown(cooldownEnabled ? cooldownDuration : 0)
       } else {
         // 答错了 —— 口径见 `lib/answer-judge.ts::scoreDeltaFor`（答错也进分母）
         const delta = scoreDeltaFor(false)
         setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+        triggerWrongFeedback(note)
+        startCooldown(cooldownEnabled ? cooldownDuration : 0)
       }
     } else if (currentActiveTab === 'tuner') {
       // 调音表模式 - 只显示音高，不需要答题逻辑
     }
-  }, [isPlayingRef, activeTabRef, sensitivityRef, confidenceThresholdRef, isCoolingDownRef, cooldownRef, noteConfirmStateRef, practiceAnswerModeRef, targetNoteRef, generateNewTargetRef, onPracticeCorrect, hitCooldownMs, currentIntervalExerciseRef, setCurrentIntervalExercise, setIntervalPracticeStep, generateIntervalExerciseRef, findRootFirstRef, addRootBackRef, scaleKeyRef, scaleExerciseSequenceRef, scaleExerciseCurrentStepRef, selectedScaleRef, scaleComboRef, scaleMaxComboRef, setScaleCombo, setScaleMaxCombo, setScaleExerciseCurrentStep, nextScaleExerciseRef, chordExerciseTargetChordRef, chordExerciseSequenceRef, chordExerciseCurrentStepRef, chordExerciseIsAnsweredRef, setChordExerciseIsAnswered, setChordExerciseCurrentStep, nextChordExerciseRef, nextChordRef, currentChordIndexRef, chordDegreeCurrentStepRef, setChordDegreeCurrentStep, practiceLevelRef, levelOptionsRef, shouldVoiceLeadRef, nextChordInfoRef, lastChordNoteRef, getTransposedChordsRef, recordPositionStat, setScore, triggerCorrectFeedback, triggerWrongFeedback, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef])
+  }, [isPlayingRef, activeTabRef, sensitivityRef, confidenceThresholdRef, isCoolingDownRef, noteConfirmStateRef, cooldownEnabled, cooldownDuration, startCooldown, practiceAnswerModeRef, targetNoteRef, generateNewTargetRef, onPracticeCorrect, singleNoteMode, hitCooldownMs, currentIntervalExerciseRef, setCurrentIntervalExercise, setIntervalPracticeStep, generateIntervalExerciseRef, findRootFirstRef, addRootBackRef, scaleKeyRef, scaleExerciseSequenceRef, scaleExerciseCurrentStepRef, selectedScaleRef, scaleComboRef, scaleMaxComboRef, setScaleCombo, setScaleMaxCombo, setScaleExerciseCurrentStep, nextScaleExerciseRef, chordExerciseTargetChordRef, chordExerciseSequenceRef, chordExerciseCurrentStepRef, chordExerciseIsAnsweredRef, setChordExerciseIsAnswered, setChordExerciseCurrentStep, nextChordExerciseRef, nextChordRef, currentChordIndexRef, chordDegreeCurrentStepRef, setChordDegreeCurrentStep, practiceLevelRef, levelOptionsRef, shouldVoiceLeadRef, nextChordInfoRef, lastChordNoteRef, getTransposedChordsRef, recordPositionStat, setScore, triggerCorrectFeedback, triggerWrongFeedback, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef])
   /**
    * MIDI / 指板点击 / 按钮 的统一入口。
    *
@@ -729,9 +795,12 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
         const positionAllowed =
           !clickedPosition || !isPracticePositionAllowed || isPracticePositionAllowed(clickedPosition)
         const practiceHit = practiceVerdict.hit && positionAllowed
-        // 逐位置掌握度统计：点击路径用点击位置，否则回退到页面记录的当前目标位置
-        if (clickedPosition) recordPositionStat(practiceHit, clickedPosition)
-        else recordPositionStat(practiceHit)
+        // 逐位置掌握度统计：点击路径用点击位置，否则回退到页面记录的当前目标位置。
+        // 单音全指板的记账统一由页面按真实落点写（避免双记，见 practice.singleNoteMode）。
+        if (!singleNoteMode) {
+          if (clickedPosition) recordPositionStat(practiceHit, clickedPosition)
+          else recordPositionStat(practiceHit)
+        }
         const practiceDelta = scoreDeltaFor(practiceHit)
         setScore(prev => ({ correct: prev.correct + practiceDelta.correct, total: prev.total + practiceDelta.total }))
         // 音高识别统计改为按会话记录，不在此处累加 —— 见 pitchFindingSession 统计 effect
@@ -764,7 +833,9 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
           completedIndexes: exercise.completedIntervals,
           findRootFirst,
           rootSemitone: getNoteIndex(exercise.rootNote),
-          strictOrder: true,
+          // 🔓 2026-12-03 产品决定：音程允许乱序（与音频路径一致）。`"b3 1"` 里先弹 `1` 也算对。
+          // 🚨 三条路径必须同一口径，改一处就要三处一起改。
+          strictOrder: false,
           allIntervals: exercise.allIntervals,
           fallbackSemitoneOf: (label) => DEGREE_TO_SEMITONE[label],
         })
@@ -794,7 +865,10 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
               completedIntervals: newCompletedIntervals,
               answered: true
             })
-            setScore(prev => ({ correct: prev.correct + 1, total: prev.total + 1 }))
+            // 🚨 计分粒度与音频路径一致：用 `scoreDeltaFor` 而不是手写 +1/+1
+            //    （审计 L1 —— 同一件事两处口径，改 scoreDeltaFor 时这里会静默不跟随）
+            const intervalDelta = scoreDeltaFor(true)
+            setScore(prev => ({ correct: prev.correct + intervalDelta.correct, total: prev.total + intervalDelta.total }))
             // 统计已改为会话级记录：会话结束时统一在 useEffect 中记录
 
 
@@ -818,6 +892,8 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
           // 答错了 —— 口径见 lib/answer-judge.ts::scoreDeltaFor（答错也要进分母）
           const delta = scoreDeltaFor(false)
           setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+          // 审计 M1：MIDI 的 miss 分支此前静默 ⇒ 红胶囊与答错重播都不触发
+          triggerWrongFeedback(note)
         }
         break
       }
@@ -872,6 +948,8 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
           } else {
             const delta = scoreDeltaFor(false)
             setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+            // 审计 M1：MIDI 的 miss 分支补回错音反馈
+            triggerWrongFeedback(note)
           }
         }
         break
@@ -934,6 +1012,8 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
             setScaleCombo(0)
             const delta = scoreDeltaFor(false)
             setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+            // 审计 M1：MIDI 的 miss 分支补回错音反馈
+            triggerWrongFeedback(note)
           }
         }
         break
@@ -998,13 +1078,19 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
             // 答错了
             const delta = scoreDeltaFor(false)
             setScore(prev => ({ correct: prev.correct + delta.correct, total: prev.total + delta.total }))
+            // 审计 M1：MIDI 的 miss 分支补回错音反馈
+            triggerWrongFeedback(note)
           }
         }
         break
     }
-  }, [isPlaying, activeTab, recordPositionStat, targetNote, currentIntervalExercise, setScore, generateNewTarget, onPracticeCorrect, isPracticePositionAllowed, findRootFirst, setCurrentIntervalExercise, generateIntervalExerciseRef, setIntervalPracticeStep, transposedChords, currentChordIndex, practiceLevel, getLevelOptions, scaleExerciseSequence, scaleExerciseCurrentStep, selectedScale, scaleKey, nextScaleExercise, chordExerciseTargetChord, chordExerciseSequence, chordExerciseCurrentStep, nextChordExercise, setChordExerciseCurrentStep, scaleComboRef, scaleMaxComboRef, setScaleCombo, setScaleMaxCombo, setScaleExerciseCurrentStep, lastChordNoteRef, practiceAnswerModeRef, shouldVoiceLeadRef, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef])
+  }, [isPlaying, activeTab, recordPositionStat, singleNoteMode, targetNote, currentIntervalExercise, setScore, generateNewTarget, onPracticeCorrect, isPracticePositionAllowed, findRootFirst, setCurrentIntervalExercise, generateIntervalExerciseRef, setIntervalPracticeStep, transposedChords, currentChordIndex, practiceLevel, getLevelOptions, scaleExerciseSequence, scaleExerciseCurrentStep, selectedScale, scaleKey, nextScaleExercise, chordExerciseTargetChord, chordExerciseSequence, chordExerciseCurrentStep, nextChordExercise, setChordExerciseCurrentStep, scaleComboRef, scaleMaxComboRef, setScaleCombo, setScaleMaxCombo, setScaleExerciseCurrentStep, lastChordNoteRef, practiceAnswerModeRef, shouldVoiceLeadRef, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef, triggerWrongFeedback])
 
   const handleFretClick = useCallback((stringIndex: number, fret: number) => {
+    // 辨音（buttons）模式下指板只作参考：音频与 MIDI 两条路径都已显式拦截，
+    // 这里也必须拦 —— 否则点了会闪红绿 + 响反馈音，却不计分不换题（误导性更强）。
+    if (activeTab === 'practice' && practiceAnswerModeRef.current === 'buttons') return
+
     const clickedNote = getNoteAtPosition(stringIndex, fret)
 
     if (isPlaying) {
@@ -1022,6 +1108,11 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
       //    因此这里必须与那条路径用**同一套** builder —— 否则会出现「显示红色、练习却前进」
       //    （抽取前正是如此：本处用 `interval.semitones` 当期望半音，而 MIDI 路径遍历全部候选）。
       let isCorrect = false
+      /**
+       * 「无法判定」≠「答错」：音级标签解析不了（未知标签 / 音阶对齐表缺项）时，
+       * 音频与 MIDI 路径都是静默忽略，点击若照常落到判错会冤枉用户（审计 A9）。
+       */
+      let undecidable = false
 
       switch (activeTab) {
         case "practice": {
@@ -1086,6 +1177,7 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
             const targetNoteIdx = resolveScaleTargetNoteIndex(selectedScale, currentDegree, scaleKey)
             if (targetNoteIdx === undefined) {
               logger.warn('[scale] 未知音级标签，练习无法推进', currentDegree, selectedScale.name)
+              undecidable = true
               break
             }
             isCorrect =
@@ -1110,7 +1202,8 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
               completedIndexes: currentIntervalExercise.completedIntervals,
               findRootFirst,
               rootSemitone: getNoteIndex(currentIntervalExercise.rootNote),
-              strictOrder: true,
+              // 🔓 同 MIDI / 音频：音程允许乱序（2026-12-03 产品决定）
+              strictOrder: false,
               allIntervals: currentIntervalExercise.allIntervals,
               fallbackSemitoneOf: (label) => DEGREE_TO_SEMITONE[label],
             })
@@ -1160,6 +1253,12 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
       }
       
       setHighlightedFrets(prev => new Map(prev).set(key, isCorrect))
+
+      if (undecidable) {
+        // 标签解析不了：不画色、不计分、不推进（与音频 / MIDI 的静默忽略一致）。
+        // 只在调试日志里留痕（上面已 warn）。
+        return
+      }
       
       if (isCorrect) {
         triggerCorrectFeedback(clickedNote)
@@ -1172,6 +1271,19 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
 
       // P3-2：先清掉上一轮遗留的两个定时器，再挂新的；句柄存入 ref 以便 stop/tab 切换时清理。
       clearFretClickTimers()
+
+      // 🚨 「100ms 后推进」必须有 in-flight 守卫（审计 A4）：
+      //    窗口内连点两次时，第二次的判定与推进都用**旧 step / 旧题目**（闭包），
+      //    会在已经前进的题上再判一次 ⇒ 重复计分或一题跳两题。
+      //    这里只允许「同一时刻只有一个待推进的点击」；用时间戳而不是布尔，
+      //    这样即使页面 `clearFretClickTimers()` 清掉定时器，也不会永久卡住。
+      const now = Date.now()
+      const pending = pendingAdvanceAtRef.current
+      // 单音全指板：整轮就是快速点多个位置，必须允许连续推进（见 practice.singleNoteMode）
+      const hasPendingAdvance =
+        !singleNoteMode && pending !== null && now - pending < PENDING_ADVANCE_WINDOW_MS
+      if (!hasPendingAdvance) pendingAdvanceAtRef.current = now
+
       fretClickTimersRef.current = [
         setTimeout(() => {
           setHighlightedFrets(prev => {
@@ -1180,14 +1292,15 @@ export function usePracticeMatch(options: UsePracticeMatchOptions) {
             return next
           })
         }, 500),
-        setTimeout(() => {
+        ...(hasPendingAdvance ? [] : [setTimeout(() => {
+          pendingAdvanceAtRef.current = null
           // 🚨 位置**随调用传参**（不是共享 ref）：连点时每次点击都带着自己的格子推进，
           //    不会出现「A 的定时器消费了 B 的位置」。
           handleMIDINoteInput(clickedNote, undefined, { stringIndex, fret })
-        }, 100),
+        }, 100)]),
       ]
     }
-  }, [isPlaying, handleMIDINoteInput, activeTab, targetNote, isPracticePositionAllowed, chordExerciseTargetChord, chordExerciseSequence, chordExerciseCurrentStep, scaleExerciseSequence, scaleExerciseCurrentStep, scaleKey, selectedScale, currentIntervalExercise, currentChordIndex, playFeedbackSound, findRootFirst, fretZoneEnabled, fretZoneStart, fretZoneSize, fretCount, triggerCorrectFeedback, triggerWrongFeedback, transposedChords, clearFretClickTimers, practiceLevel, getLevelOptions, fretClickTimersRef, lastChordNoteRef, setHighlightedFrets, shouldVoiceLeadRef, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef])
+  }, [isPlaying, handleMIDINoteInput, activeTab, practiceAnswerModeRef, singleNoteMode, targetNote, isPracticePositionAllowed, chordExerciseTargetChord, chordExerciseSequence, chordExerciseCurrentStep, scaleExerciseSequence, scaleExerciseCurrentStep, scaleKey, selectedScale, currentIntervalExercise, currentChordIndex, playFeedbackSound, findRootFirst, fretZoneEnabled, fretZoneStart, fretZoneSize, fretCount, triggerCorrectFeedback, triggerWrongFeedback, transposedChords, clearFretClickTimers, practiceLevel, getLevelOptions, fretClickTimersRef, lastChordNoteRef, setHighlightedFrets, shouldVoiceLeadRef, chordExerciseOrder, intervalRootMidiRef, chordExerciseLastMidiRef])
 
   return { processPracticeMatch, handleMIDINoteInput, handleFretClick }
 }

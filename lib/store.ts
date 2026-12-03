@@ -6,6 +6,7 @@ import { CustomSong } from './custom-song-editor'
 import { logger } from './logger'
 import type { PianoKeyboardStyle } from './piano-keyboard-style'
 import { isAccompanimentStyleId, type AccompanimentStyleId } from './style-patterns'
+import type { PitchDiagnostics } from './pitch-diagnostics'
 
 /**
  * 给底层 Storage 包一层 300ms 写入合并（debounce）。
@@ -69,6 +70,23 @@ export interface AudioSettings {
   enableNotch60?: boolean  // 60Hz 陷波
   // 桌面端音频后端（默认 wasapi_shared；独占/ASIO 不可用时会回退）
   audioBackend?: 'wasapi_shared' | 'wasapi_exclusive' | 'asio'
+  /**
+   * 练习回放（借鉴 Solo 3.0 Audio Playback）：出题时播一次语境音
+   * —— 音程题播根音、和弦题播 voicing、音阶题播根音+五度。
+   *
+   * 默认 **关闭**：外放的声音会被麦克风拾到，开启后不戴耳机就会误判。
+   * 存储为偏好（下次启动沿用），UI 需明确提示戴耳机。
+   */
+  practicePlayback: boolean
+  /**
+   * 回放音量（0~1，默认 0.5）。回放是「语境参考」，独立于节拍器/伴奏的音量。
+   */
+  practicePlaybackVolume: number
+  /**
+   * 回放输出设备 id（`''` = 系统默认）。
+   * 只在支持 `AudioContext.setSinkId` 的环境生效（Chrome 110+ / 部分 WebView）。
+   */
+  practicePlaybackOutputId: string
   /**
    * 用户主动校准出的环境噪声底（RMS，见 lib/noise-calibration.ts）。
    * `undefined` = 从未校准过，worklet 用它内置的默认值 0.0005。
@@ -180,6 +198,15 @@ export type FretboardStyle = 'classic' | 'guitarrun' | 'trainer'
 
 export interface UserSettings {
   instrument: InstrumentType
+  /**
+   * 每把乐器的**自定义调弦**（每根弦的 MIDI 音高，顺序与 `tuning` 一致：高音弦 → 低音弦）。
+   * 缺省 = 用预设。
+   *
+   * 调弦决定「最低空弦」⇒ 音高检测下限、YIN 门限、分析窗全由它推导
+   * （见 `resolveInstrumentConfig` 与 `detectFloorForLowestHz`）。非标准调弦
+   * （Drop D / Open G / 降半音 / 每根弦单独调）都走这里，否则检测参数会按预设算错。
+   */
+  stringMidiOverrides?: Record<string, number[]>
   language: 'zh-CN' | 'en'
   theme: ThemeMode
   chordScaleDisplay: ChordScaleDisplayMode
@@ -216,6 +243,13 @@ export interface UserSettings {
    * 调用方（app-header / fullscreen-overlay）用本开关做门控。
    */
   showTimer: boolean
+  /**
+   * 练习进行中切换页面（侧栏 / 底部导航）前是否弹出确认。
+   *
+   * 默认 true：练习中切页面会先问一句 —— 切换会 `resetPractice()`，分数与本轮题目一起清零，
+   * 而移动端底部导航很容易误触。判据见 `lib/tab-switch-guard.ts`。
+   */
+  confirmTabSwitchWhilePlaying: boolean
 }
 
 // Premium功能状态
@@ -234,8 +268,9 @@ export interface FavoritesState {
 // 练习设置
 export interface PracticeSettings {
   practiceTime: number
+  /** 找音练习时长（分钟）。以前只活在页面本地 state 里 ⇒ 刷新就回默认（审计 B6） */
+  pitchFindingTime: number
   fretCount: number
-  autoNextDelay: number
   cooldownEnabled: boolean
   cooldownDuration: number
   referenceFrequency: number
@@ -317,6 +352,59 @@ export function clampAccompanimentVolume(value: unknown): number {
   return Math.min(METRONOME_VOLUME_MAX, Math.max(METRONOME_VOLUME_MIN, Math.round(value)))
 }
 
+/** 回放音量的新手默认：回放是语境参考，不该盖过用户自己的琴声 */
+export const PRACTICE_PLAYBACK_VOLUME_DEFAULT = 0.5
+
+/** 把任意输入夹到 0..1；非有限值回落默认回放音量。 */
+export function clampPracticePlaybackVolume(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return PRACTICE_PLAYBACK_VOLUME_DEFAULT
+  return Math.min(1, Math.max(0, value))
+}
+
+/**
+ * 练习/音频数值的**唯一**收敛入口（导入设置、持久化 merge、setter 共用）。
+ *
+ * 为什么需要：`hooks/use-settings-io.ts` 的导入只校验「有限数」，手改 JSON 可以写进
+ * `fretCount: 0`（指板没品）、`practiceTime: -60`（永不倒计时）、`inputGain: 1000`，
+ * 而且会随 persist 长期保留（审计 B4）。这里只挡「明显非法」，不收紧 UI 已有的合法范围。
+ */
+export function clampPracticeTime(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 300
+  // 0 = 不限时（app-header 的计时显示按这个约定隐藏），所以下限必须是 0。
+  return Math.min(3600, Math.max(0, Math.round(value)))
+}
+
+/** 找音练习时长（分钟）：与 practice-mode-controls 的选项一致（1..60）。 */
+export function clampPracticeMinutes(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 5
+  return Math.min(60, Math.max(1, Math.round(value)))
+}
+
+export function clampFretCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 15
+  return Math.min(24, Math.max(1, Math.round(value)))
+}
+
+export function clampCooldownDuration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1000
+  return Math.min(60000, Math.max(0, Math.round(value)))
+}
+
+export function clampInputGain(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1
+  return Math.min(10, Math.max(0, value))
+}
+
+export function clampConfidenceThreshold(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0.8
+  return Math.min(0.99, Math.max(0.05, value))
+}
+
+export function clampSensitivity(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0.5
+  return Math.min(1, Math.max(0.01, value))
+}
+
 // 节拍器设置
 export interface MetronomeSettings {
   enabled: boolean
@@ -359,6 +447,14 @@ export interface ChordSymbolSettings {
   useJazzNotation: boolean  // 使用爵士乐记谱法
   // 七降九音阶选择（SevenFlatNineScaleChoice）—— 7b9 和弦对应的音阶
   sevenFlatNineScaleChoice: 'altered' | 'diminishedWholeHalf' | 'diminishedHalfWhole'
+  /**
+   * 大七和弦的书写偏好：`maj7`（默认，如 Cmaj7）或 `delta`（如 CΔ7）。
+   *
+   * 只在非中文显示模式下生效 —— 中文模式是「大七和弦」这样的术语，没有符号可换。
+   * 应用点是 `lib/page-theory-functions.ts` 的 `getChordDisplayName`（唯一出口）。
+   * 老存档没有这个字段 ⇒ 运行时按 `'maj7'` 处理（见 getChordDisplayName 的默认分支）。
+   */
+  majorSeventhSymbol: 'maj7' | 'delta'
 }
 
 // 音程练习设置
@@ -404,6 +500,25 @@ export interface ScalePracticeSettings {
   scaleDirection: 'up' | 'down' | 'up_down' | 'random'
   scaleRootMovement: 'static' | 'random' | 'upSemiTone' | 'downSemiTone' | 'circleOfFifths' | 'circleOfFourths'
   scalePracticeSequence: string
+  /** 多音阶池的抽取方式：random = 等概率；sequential = 按选择顺序轮换 */
+  scalePickerMode: 'random' | 'sequential'
+}
+
+/**
+ * 音阶练习配置的默认值（唯一真相源）。
+ *
+ * `use-scale-exercise` 从 store 的这个切片取初值并在改动时写回（审计 B6），
+ * 所以测试若要隔离，`beforeEach` 里 `setState({ scalePractice: {...DEFAULT_SCALE_PRACTICE} })` 即可。
+ */
+export const DEFAULT_SCALE_PRACTICE: ScalePracticeSettings = {
+  scaleKey: 'C',
+  isScaleKeyRandom: false,
+  selectedScaleCategory: 'pentatonic',
+  selectedScales: ['minor_pentatonic'],
+  scaleDirection: 'up',
+  scaleRootMovement: 'static',
+  scalePracticeSequence: '1to1',
+  scalePickerMode: 'random',
 }
 
 // 应用状态
@@ -424,6 +539,17 @@ export interface AppState {
   audioDevice: AudioDeviceState
   detectedPitch: string | null
   detectedCents: number | null
+  /**
+   * 当前输入电平（原始 RMS，0~1）。仅用于设置页的电平条，**不进持久化**
+   * （storePartialize 不含它）—— 它是运行时读数，落盘只会在下次启动时误导用户。
+   */
+  inputLevel: number
+  /**
+   * 音高检测诊断读数（分析窗 / 门限 / CMND / 稳定度），由 worklet 的 debug 消息驱动
+   * （约 2Hz）。null = 还没收到过（未开麦 / 桌面端 —— 桌面路径不发 debug 消息）。
+   * 同样不进持久化。
+   */
+  pitchDiagnostics: PitchDiagnostics | null
   
   // 练习设置
   practice: PracticeSettings
@@ -508,6 +634,10 @@ export interface AppActions {
   setEnableNotch60: (enabled: boolean) => void
   setDetectedPitch: (pitch: string | null) => void
   setDetectedCents: (cents: number | null) => void
+  /** 运行时输入电平（原始 RMS），供设置页电平条消费 */
+  setInputLevel: (level: number) => void
+  /** 写入音高检测诊断读数；传 null 清空 */
+  setPitchDiagnostics: (diagnostics: PitchDiagnostics | null) => void
   
   // 音频设备操作
   setAudioDevices: (devices: MediaDeviceInfo[]) => void
@@ -520,7 +650,8 @@ export interface AppActions {
   // 练习设置操作
   setPracticeTime: (time: number) => void
   setFretCount: (count: number) => void
-  setAutoNextDelay: (delay: number) => void
+  /** 找音练习时长（分钟，1..60） */
+  setPitchFindingTime: (minutes: number) => void
   setCooldownEnabled: (enabled: boolean) => void
   setCooldownDuration: (duration: number) => void
   setReferenceFrequency: (freq: number) => void
@@ -548,6 +679,12 @@ export interface AppActions {
   setAccompanimentVolume: (volume: number) => void
   setAccompanimentHalfSpeed: (halfSpeed: boolean) => void
   setMetronomeSettings: (settings: Partial<MetronomeSettings>) => void
+  /** 练习回放开关（出题时播根音/voicing；开启前提醒用户戴耳机） */
+  setPracticePlayback: (enabled: boolean) => void
+  /** 回放音量（0~1） */
+  setPracticePlaybackVolume: (volume: number) => void
+  /** 回放输出设备（'' = 系统默认；不支持 setSinkId 的环境不生效） */
+  setPracticePlaybackOutputId: (deviceId: string) => void
   
   // 反馈音操作
   setFeedbackSoundEnabled: (enabled: boolean) => void
@@ -573,6 +710,8 @@ export interface AppActions {
   
   // 用户设置操作
   setInstrument: (instrument: InstrumentType) => void
+  /** 写入/清除某把乐器的自定义调弦（每根弦 MIDI，高→低）；传 null 表示恢复预设 */
+  setTuningOverride: (instrument: string, stringMidis: number[] | null) => void
   setLanguage: (language: 'zh-CN' | 'en') => void
   setTheme: (theme: ThemeMode) => void
   setChordScaleDisplay: (display: ChordScaleDisplayMode) => void
@@ -587,6 +726,8 @@ export interface AppActions {
   setShowAccuracy: (show: boolean) => void
   /** 显示/隐藏「倒计时」徽章（设置 → 显示与外观） */
   setShowTimer: (show: boolean) => void
+  /** 练习中切换页面前是否确认（默认 true） */
+  setConfirmTabSwitchWhilePlaying: (confirm: boolean) => void
   
   // Premium操作
   setPremiumFeature: (feature: keyof PremiumFeatures, enabled: boolean) => void
@@ -700,6 +841,10 @@ const initialState: AppState = {
     enableNotch50: true,     // Windows 最佳实践：启用50Hz陷波(亚洲/欧洲)
     enableNotch60: false,    // 北美用户可手动启用60Hz陷波
     audioBackend: 'wasapi_shared',
+    // 外放会被麦克风拾到 → 默认关闭，由用户在设置里显式开启（并提示戴耳机）
+    practicePlayback: false,
+    practicePlaybackVolume: PRACTICE_PLAYBACK_VOLUME_DEFAULT,
+    practicePlaybackOutputId: '',
     // 「音频输入默认开」的反例证据：用户从未主动关过 ⇒ false（Tauri 启动恢复用）
     micUserDisabled: false,
   },
@@ -712,11 +857,13 @@ const initialState: AppState = {
   
   detectedPitch: null,
   detectedCents: null,
+  inputLevel: 0,
+  pitchDiagnostics: null,
   
   practice: {
     practiceTime: 300,
+    pitchFindingTime: 5,
     fretCount: 15,
-    autoNextDelay: 0,
     cooldownEnabled: false,
     cooldownDuration: 1000,
     referenceFrequency: 440,
@@ -758,17 +905,10 @@ const initialState: AppState = {
     useUnicode: true,  // SOLO 默认使用 Unicode 符号
     useJazzNotation: true,  // SOLO 默认使用爵士乐记谱法
     sevenFlatNineScaleChoice: 'altered',  // SOLO 默认 7b9 用 Altered 音阶
+    majorSeventhSymbol: 'maj7',  // 大七默认写 maj7（可切 Δ7）
   },
   
-  scalePractice: {
-    scaleKey: 'C',
-    isScaleKeyRandom: false,
-    selectedScaleCategory: 'pentatonic',
-    selectedScales: ['minor_pentatonic'],
-    scaleDirection: 'up',
-    scaleRootMovement: 'static',
-    scalePracticeSequence: '1to1',
-  },
+  scalePractice: { ...DEFAULT_SCALE_PRACTICE },
   
   intervalPractice: {
     selectedIntervals: [0, 7],
@@ -812,6 +952,7 @@ const initialState: AppState = {
   
   user: {
     instrument: 'six_string_guitar',
+    stringMidiOverrides: {},
     language: 'zh-CN',
     theme: 'dark' as ThemeMode,
     chordScaleDisplay: 'chinese' as ChordScaleDisplayMode,
@@ -822,6 +963,7 @@ const initialState: AppState = {
     agcEnabled: true,
     showAccuracy: false,
     showTimer: false,
+    confirmTabSwitchWhilePlaying: true,
   },
   
   premium: {
@@ -908,6 +1050,11 @@ export function migratePersistedState(persistedState: any, version: number): any
       if (persistedState.user.showTimer === undefined) {
         persistedState.user.showTimer = false
       }
+      // 「练习中切页面先确认」：2026-12 新增，默认**开**。老 blob 没有该字段 ⇒ 补 true，
+      // 否则 undefined 会被 `!== false` 之外的写法当成「用户主动关掉」而静默失去保护。
+      if (persistedState.user.confirmTabSwitchWhilePlaying === undefined) {
+        persistedState.user.confirmTabSwitchWhilePlaying = true
+      }
     }
     // audio.micUserDisabled：2026-10-02 新增（「桌面端音频输入默认开」语义）。
     // 老 blob 的 audio 对象整体浅覆盖 initialState.audio ⇒ 嵌套新字段必须在这里补齐。
@@ -915,6 +1062,11 @@ export function migratePersistedState(persistedState: any, version: number): any
     // 「从未主动关」处理 ⇒ 升级后享受默认开 —— 与本次产品诉求方向一致。
     if (persistedState.audio && persistedState.audio.micUserDisabled === undefined) {
       persistedState.audio.micUserDisabled = false
+    }
+    // chordSymbols.majorSeventhSymbol：2026-12 新增（大七写 maj7 还是 Δ7）。
+    // 同版本老存档没有该字段 ⇒ 补默认，否则设置面板两个按钮都不高亮。
+    if (persistedState.chordSymbols && persistedState.chordSymbols.majorSeventhSymbol === undefined) {
+      persistedState.chordSymbols.majorSeventhSymbol = 'maj7'
     }
     // metronome：与 user/audio 同理，嵌套对象不随顶层浅合并补默认值 ⇒ 老 blob 必须在这里补齐。
     // 另外 bpm 一律过钳制：持久化里的 0/负数/NaN（手改 localStorage、旧版导入校验只认「有限数」）
@@ -1010,7 +1162,77 @@ export function mergePersistedState<S extends { metronome: MetronomeSettings }>(
   if (typeof metronome.accompanimentHalfSpeed !== 'boolean') {
     metronome.accompanimentHalfSpeed = currentState.metronome.accompanimentHalfSpeed
   }
-  return { ...currentState, ...persisted, metronome }
+  // audio：回放音量/输出设备是后加字段 —— 老存档没有就补默认（与 metronome 同口径），
+  // 否则 `practicePlaybackVolume` 会是 undefined，回放会静默变成 0 增益。
+  // 用局部断言而不是扩展泛型约束：这个 merge 也被简化对象调用（测试/迁移）。
+  const currentAudio = (currentState as unknown as { audio?: Record<string, unknown> }).audio ?? {}
+  const persistedAudio = (persistedState as { audio?: Record<string, unknown> }).audio ?? {}
+  const audio: Record<string, unknown> = { ...currentAudio, ...persistedAudio }
+  audio.practicePlaybackVolume = clampPracticePlaybackVolume(audio.practicePlaybackVolume)
+  audio.practicePlaybackOutputId =
+    typeof audio.practicePlaybackOutputId === 'string' ? audio.practicePlaybackOutputId : ''
+
+  // ==================== 其余嵌套配置 slice 的逐字段补默认 ====================
+  // 🚨 默认的持久化合并是**顶层浅合并**：老存档（同版本、保存于新字段出现之前）里
+  //    某个 slice 会整体替换默认对象，后加的字段直接是 `undefined`（TS 却声明必填）。
+  //    典型后果：`agcEnabled` 为 undefined ⇒ 设置页显示「关」、后端默认开（UI 与真实相反）；
+  //    `fretZoneStart/Size` 为 undefined ⇒ 品区区间算出 NaN ⇒「点了开始却没题」。
+  //    所以这里对所有**对象型**配置 slice 都做「默认 ← 存档」的逐字段合并（审计 2026-12-03 A1）。
+  const deepMergedSlices: Record<string, unknown> = {}
+  for (const key of [
+    'practice',
+    'user',
+    'feedbackSound',
+    'focusMode',
+    'chordSymbols',
+    'intervalPractice',
+    'chordProgression',
+    'scalePractice',
+    'courseProgress',
+  ]) {
+    const current = (currentState as unknown as Record<string, unknown>)[key]
+    const saved = (persistedState as Record<string, unknown>)[key]
+    if (!current || typeof current !== 'object' || Array.isArray(current)) continue
+    deepMergedSlices[key] = {
+      ...(current as Record<string, unknown>),
+      ...(saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? (saved as Record<string, unknown>)
+        : {}),
+    }
+  }
+  const mergedPractice = deepMergedSlices.practice as Record<string, unknown> | undefined
+  if (mergedPractice) {
+    mergedPractice.practiceTime = clampPracticeTime(mergedPractice.practiceTime)
+    mergedPractice.pitchFindingTime = clampPracticeMinutes(mergedPractice.pitchFindingTime)
+    mergedPractice.fretCount = clampFretCount(mergedPractice.fretCount)
+    mergedPractice.cooldownDuration = clampCooldownDuration(mergedPractice.cooldownDuration)
+    if (typeof mergedPractice.cooldownEnabled !== 'boolean') mergedPractice.cooldownEnabled = false
+    if (typeof mergedPractice.fretZoneEnabled !== 'boolean') mergedPractice.fretZoneEnabled = false
+    if (typeof mergedPractice.fretZoneStart !== 'number' || !Number.isFinite(mergedPractice.fretZoneStart)) {
+      mergedPractice.fretZoneStart = 0
+    }
+    if (typeof mergedPractice.fretZoneSize !== 'number' || !Number.isFinite(mergedPractice.fretZoneSize)) {
+      mergedPractice.fretZoneSize = 5
+    }
+    if (typeof mergedPractice.fretZoneRandom !== 'boolean') mergedPractice.fretZoneRandom = false
+    if (typeof mergedPractice.weaknessWeightedEnabled !== 'boolean') {
+      mergedPractice.weaknessWeightedEnabled = false
+    }
+    if (typeof mergedPractice.octaveShiftEnabled !== 'boolean') mergedPractice.octaveShiftEnabled = false
+  }
+  const mergedScalePractice = deepMergedSlices.scalePractice as Record<string, unknown> | undefined
+  if (mergedScalePractice) {
+    if (mergedScalePractice.scalePickerMode !== 'sequential') mergedScalePractice.scalePickerMode = 'random'
+    if (!Array.isArray(mergedScalePractice.selectedScales) || mergedScalePractice.selectedScales.length === 0) {
+      mergedScalePractice.selectedScales = ['minor_pentatonic']
+    }
+  }
+  const mergedAudio = audio as Record<string, unknown>
+  mergedAudio.inputGain = clampInputGain(mergedAudio.inputGain)
+  mergedAudio.confidenceThreshold = clampConfidenceThreshold(mergedAudio.confidenceThreshold)
+  mergedAudio.sensitivity = clampSensitivity(mergedAudio.sensitivity)
+
+  return { ...currentState, ...persisted, ...deepMergedSlices, audio, metronome } as unknown as S
 }
 
 export const storePartialize = (state: AppState) => ({
@@ -1068,9 +1290,9 @@ export const useAppStore = create<AppState & AppActions>()(
         set((state) => ({
           audio: { ...state.audio, micEnabled: enabled, micUserDisabled: !enabled },
         })),
-      setInputGain: (gain) => set((state) => ({ audio: { ...state.audio, inputGain: gain } })),
-      setConfidenceThreshold: (threshold) => set((state) => ({ audio: { ...state.audio, confidenceThreshold: threshold } })),
-      setSensitivity: (sensitivity) => set((state) => ({ audio: { ...state.audio, sensitivity } })),
+      setInputGain: (gain) => set((state) => ({ audio: { ...state.audio, inputGain: clampInputGain(gain) } })),
+      setConfidenceThreshold: (threshold) => set((state) => ({ audio: { ...state.audio, confidenceThreshold: clampConfidenceThreshold(threshold) } })),
+      setSensitivity: (sensitivity) => set((state) => ({ audio: { ...state.audio, sensitivity: clampSensitivity(sensitivity) } })),
       setUseAudioWorklet: (use) => set((state) => ({ audio: { ...state.audio, useAudioWorklet: use } })),
       setSelectedAudioDevice: (deviceId) => set((state) => ({ audio: { ...state.audio, selectedAudioDevice: deviceId } })),
       setPitchAlgorithm: (algorithm) => set((state) => ({ audio: { ...state.audio, pitchAlgorithm: algorithm } })),
@@ -1094,6 +1316,8 @@ export const useAppStore = create<AppState & AppActions>()(
       setEnableNotch60: (enabled) => set((state) => ({ audio: { ...state.audio, enableNotch60: enabled } })),
       setDetectedPitch: (pitch) => set({ detectedPitch: pitch }),
       setDetectedCents: (cents) => set({ detectedCents: cents }),
+      setInputLevel: (level) => set({ inputLevel: level }),
+      setPitchDiagnostics: (diagnostics) => set({ pitchDiagnostics: diagnostics }),
       
       setAudioDevices: (devices) => set((state) => ({ audioDevice: { ...state.audioDevice, devices } })),
       setAudioInitializing: (initializing) => set((state) => ({ audioDevice: { ...state.audioDevice, initializing } })),
@@ -1102,11 +1326,11 @@ export const useAppStore = create<AppState & AppActions>()(
       setNoiseFloor: (floor) => set((state) => ({ audio: { ...state.audio, noiseFloor: floor ?? undefined } })),
       
       // 练习设置操作
-      setPracticeTime: (time) => set((state) => ({ practice: { ...state.practice, practiceTime: time } })),
-      setFretCount: (count) => set((state) => ({ practice: { ...state.practice, fretCount: count } })),
-      setAutoNextDelay: (delay) => set((state) => ({ practice: { ...state.practice, autoNextDelay: delay } })),
+      setPracticeTime: (time) => set((state) => ({ practice: { ...state.practice, practiceTime: clampPracticeTime(time) } })),
+      setFretCount: (count) => set((state) => ({ practice: { ...state.practice, fretCount: clampFretCount(count) } })),
+      setPitchFindingTime: (minutes) => set((state) => ({ practice: { ...state.practice, pitchFindingTime: clampPracticeMinutes(minutes) } })),
       setCooldownEnabled: (enabled) => set((state) => ({ practice: { ...state.practice, cooldownEnabled: enabled } })),
-      setCooldownDuration: (duration) => set((state) => ({ practice: { ...state.practice, cooldownDuration: duration } })),
+      setCooldownDuration: (duration) => set((state) => ({ practice: { ...state.practice, cooldownDuration: clampCooldownDuration(duration) } })),
       setReferenceFrequency: (freq) => set((state) => ({ practice: { ...state.practice, referenceFrequency: freq } })),
       // 限制练习操作
       setFretZoneEnabled: (enabled) => set((state) => ({ practice: { ...state.practice, fretZoneEnabled: enabled } })),
@@ -1163,6 +1387,17 @@ export const useAppStore = create<AppState & AppActions>()(
         }
       })),
       
+      // 练习回放
+      setPracticePlayback: (enabled) => set((state) => ({
+        audio: { ...state.audio, practicePlayback: enabled },
+      })),
+      setPracticePlaybackVolume: (volume) => set((state) => ({
+        audio: { ...state.audio, practicePlaybackVolume: clampPracticePlaybackVolume(volume) },
+      })),
+      setPracticePlaybackOutputId: (deviceId) => set((state) => ({
+        audio: { ...state.audio, practicePlaybackOutputId: typeof deviceId === 'string' ? deviceId : '' },
+      })),
+      
       // 反馈音操作
       setFeedbackSoundEnabled: (enabled) => set((state) => ({ feedbackSound: { ...state.feedbackSound, enabled } })),
       setCorrectSoundEnabled: (enabled) => set((state) => ({ feedbackSound: { ...state.feedbackSound, correctSound: enabled } })),
@@ -1187,6 +1422,12 @@ export const useAppStore = create<AppState & AppActions>()(
       
       // 用户设置操作
       setInstrument: (instrument) => set((state) => ({ user: { ...state.user, instrument } })),
+      setTuningOverride: (instrument, stringMidis) => set((state) => {
+        const next = { ...(state.user.stringMidiOverrides || {}) }
+        if (stringMidis === null) delete next[instrument]
+        else next[instrument] = [...stringMidis]
+        return { user: { ...state.user, stringMidiOverrides: next } }
+      }),
       setLanguage: (language) => set((state) => ({ user: { ...state.user, language } })),
       setTheme: (theme) => set((state) => ({ user: { ...state.user, theme } })),
       setChordScaleDisplay: (chordScaleDisplay) => set((state) => ({ user: { ...state.user, chordScaleDisplay } })),
@@ -1198,6 +1439,7 @@ export const useAppStore = create<AppState & AppActions>()(
       setCurrentPracticeSuggestion: (suggestion) => set({ currentPracticeSuggestion: suggestion }),
       setShowAccuracy: (show) => set((state) => ({ user: { ...state.user, showAccuracy: show } })),
       setShowTimer: (show) => set((state) => ({ user: { ...state.user, showTimer: show } })),
+      setConfirmTabSwitchWhilePlaying: (confirm) => set((state) => ({ user: { ...state.user, confirmTabSwitchWhilePlaying: confirm } })),
       
       // Premium操作
       setPremiumFeature: (feature, enabled) => set((state) => ({ premium: { ...state.premium, [feature]: enabled } })),

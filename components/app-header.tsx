@@ -69,6 +69,13 @@ interface AppHeaderProps {
   noiseCalibrationProgress: number | null
   /** 触发一次环境噪声校准（3 秒倒计时 → 采样 1 秒） */
   onCalibrateNoiseFloor: () => void
+  /** 自动增益采样中 */
+  gainCalibrating: boolean
+  onCalibrateGain: () => void
+  /** 音频自检 */
+  setupChecking: boolean
+  setupCheckOutcome: 'pass' | 'bleeding' | 'silent' | 'faint' | null
+  onRunSetupCheck: () => void
   enumerateAudioDevices: (showNotification?: boolean) => Promise<void>
   stopAudioInput: () => void
   handlePracticeTimeChange: (v: number[]) => void
@@ -121,6 +128,11 @@ export const AppHeader = memo(function AppHeader({
   noiseCalibrationCountdown,
   noiseCalibrationProgress,
   onCalibrateNoiseFloor,
+  gainCalibrating,
+  onCalibrateGain,
+  setupChecking,
+  setupCheckOutcome,
+  onRunSetupCheck,
   enumerateAudioDevices,
   stopAudioInput,
   handlePracticeTimeChange,
@@ -387,6 +399,11 @@ export const AppHeader = memo(function AppHeader({
               noiseCalibrationCountdown={noiseCalibrationCountdown}
               noiseCalibrationProgress={noiseCalibrationProgress}
               onCalibrateNoiseFloor={onCalibrateNoiseFloor}
+              gainCalibrating={gainCalibrating}
+              onCalibrateGain={onCalibrateGain}
+              setupChecking={setupChecking}
+              setupCheckOutcome={setupCheckOutcome}
+              onRunSetupCheck={onRunSetupCheck}
               inputGain={inputGain}
               onInputGainChange={handleInputGainChange}
               pitchAlgorithm={audioSettings.pitchAlgorithm}
@@ -427,6 +444,8 @@ export const AppHeader = memo(function AppHeader({
               onShowAccuracyChange={store.setShowAccuracy}
               showTimer={user.showTimer}
               onShowTimerChange={store.setShowTimer}
+              confirmTabSwitchWhilePlaying={user.confirmTabSwitchWhilePlaying !== false}
+              onConfirmTabSwitchWhilePlayingChange={store.setConfirmTabSwitchWhilePlaying}
             />
             
             <SettingsDataSection

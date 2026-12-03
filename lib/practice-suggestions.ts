@@ -102,10 +102,77 @@ export const INSTRUMENT_CONFIG: Record<InstrumentType, InstrumentConfig> = {
  *
  * `INSTRUMENT_CONFIG` 只覆盖 `InstrumentType`，但 `user.instrument` 来自持久化存储，
  * 可能是旧版本写入的、或用户手改的任意字符串 ⇒ 参数收 `string` 而非 `InstrumentType`。
+ *
+ * @param lowestMidiOverride 用户自定义的**最低空弦** MIDI 音高（Drop D = 38 = D2）。
+ *   给了有效值就覆盖预设的最低弦：`tuning` 末位随之改（指板音名要对得上），
+ *   `lowestStringHz` 按 MIDI 精确换算 —— 音高检测下限、YIN 门限、分析窗全长在它上面。
  */
-export function resolveInstrumentConfig(instrument: string): InstrumentConfig {
-  return (INSTRUMENT_CONFIG as Record<string, InstrumentConfig | undefined>)[instrument]
+/**
+ * 由预设推出「每根弦的 MIDI 音高」（高音弦 → 低音弦）。
+ *
+ * 为什么要推：预设只存了 `lowestStringHz`（带八度的唯一一根）与 `tuning`（只有音级）。
+ * 自定义调弦的编辑器需要每根弦的完整八度，这里从最低弦向上按音级递推
+ * （每条弦取「比下一根更高的最小同音级」），与真实乐器的相邻弦关系一致。
+ */
+export function deriveTuningMidis(base: InstrumentConfig): number[] {
+  const count = base.stringCount
+  const midis = new Array<number>(count)
+  let current = frequencyToNearestMidi(base.lowestStringHz)
+  midis[count - 1] = current
+  for (let i = count - 2; i >= 0; i--) {
+    const pitchClass = ((base.tuning[i] % 12) + 12) % 12
+    let next = current + 1
+    // 相邻弦的音级差最多一个八度；上限 24 只是防御死循环（坏数据）
+    while (((next % 12) + 12) % 12 !== pitchClass && next < current + 24) next++
+    midis[i] = next
+    current = next
+  }
+  return midis
+}
+
+export function resolveInstrumentConfig(instrument: string, stringMidis?: number[]): InstrumentConfig {
+  const base = (INSTRUMENT_CONFIG as Record<string, InstrumentConfig | undefined>)[instrument]
     ?? INSTRUMENT_CONFIG.six_string_guitar
+  if (!Array.isArray(stringMidis) || stringMidis.length !== base.stringCount) return base
+
+  const midis = stringMidis.map((m) => Math.round(m))
+  // 合理范围：C0(12) ~ C7(96)。任一弦越界视为坏数据（旧版本/手改 store），整组按预设处理
+  if (midis.some((m) => !Number.isFinite(m) || m < 12 || m > 96)) return base
+
+  // tuning 是「高音弦 → 低音弦」的音级；lowestStringHz 只取最低弦（tuning 末位）
+  return {
+    ...base,
+    tuning: midis.map((m) => ((m % 12) + 12) % 12),
+    lowestStringHz: midiToFrequency(midis[midis.length - 1]),
+  }
+}
+
+/** MIDI 音高 → 频率（A4 = 69 = 440Hz） */
+export function midiToFrequency(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12)
+}
+
+/** 频率 → 最近的 MIDI 音高（用于把预设的 lowestStringHz 反算成可编辑的音名/八度） */
+export function frequencyToNearestMidi(freq: number): number {
+  if (!Number.isFinite(freq) || freq <= 0) return 69
+  return Math.round(69 + 12 * Math.log2(freq / 440))
+}
+
+/** MIDI 音高 → 音名（升号记法，与调音器/指板一致） */
+export function midiToNoteName(midi: number): string {
+  const names = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
+  return names[((midi % 12) + 12) % 12]
+}
+
+/** MIDI 音高 → 八度（C4 = 60 所在八度为 4，与 MIDI 惯例一致） */
+export function midiToOctave(midi: number): number {
+  return Math.floor(midi / 12) - 1
+}
+
+/** 由音名（0=C..11=B）与八度拼回 MIDI 音高 */
+export function pitchClassOctaveToMidi(pitchClass: number, octave: number): number {
+  const pc = ((pitchClass % 12) + 12) % 12
+  return (octave + 1) * 12 + pc
 }
 
 export interface PracticeSuggestion {

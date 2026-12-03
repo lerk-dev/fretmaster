@@ -130,6 +130,7 @@ function makeOptions(overrides: Partial<UsePracticeSessionOptions> = {}): UsePra
     setChordExerciseTargetChord: noop,
     setChordExerciseSequence: noop,
     setChordExerciseCurrentStep: noop,
+    setChordExerciseIsAnswered: noop,
     setShowFretboard: noop,
     setShowIntervalFretboard: noop,
     setShowChordFretboard: noop,

@@ -335,14 +335,14 @@ describe('乐器下拉', () => {
 })
 
 describe('开关数量', () => {
-  it('四个限制开关的选中态反映 props', () => {
+  it('限制开关的选中态反映 props（练习回放开关读 store，默认关）', () => {
     const p = mount({
       cooldownEnabled: true, fretZoneEnabled: false,
       octaveShiftEnabled: true, weaknessWeightedEnabled: false,
     })
-    // 顺序：冷却 / 品区 / 八度 / 弱点加权
+    // 顺序：练习回放（store，默认 false）/ 冷却 / 品区 / 八度 / 弱点加权
     expect(p.switches().map((s) => s.getAttribute('data-state')))
-      .toEqual(['checked', 'unchecked', 'checked', 'unchecked'])
+      .toEqual(['unchecked', 'checked', 'unchecked', 'checked', 'unchecked'])
     p.unmount()
   })
 })

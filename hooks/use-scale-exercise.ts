@@ -12,8 +12,30 @@ import {
 } from '@/lib/three-notes-per-string'
 import type { ThreeNpsPreviewKind } from '@/lib/fretboard-cell-role'
 import { createTranslator } from '@/lib/i18n'
+import { useAppStore } from '@/lib/store'
 
 export const THREE_NPS_SEQUENCE_ID = '3nps'
+
+/**
+ * 从音阶池里挑下一条。
+ *
+ * - `random`：等概率随机（默认）—— 防止靠「位置记忆」记住顺序
+ * - `sequential`：按用户勾选顺序轮换，最后一条之后回到第一条
+ *
+ * `lastSelected` 在池里找不到（用户刚改了勾选）时从第一条开始，而不是随机跳。
+ */
+function pickFromScalePool<T extends { name: string }>(
+  pool: T[],
+  mode: 'random' | 'sequential',
+  lastSelected: string | null
+): T | undefined {
+  if (pool.length === 0) return undefined
+  if (mode === 'sequential' && pool.length > 1) {
+    const lastIndex = lastSelected ? pool.findIndex((s) => s.name === lastSelected) : -1
+    return pool[(lastIndex + 1) % pool.length]
+  }
+  return pool[Math.floor(Math.random() * pool.length)]
+}
 
 /** 音阶练习「下一题」的描述。一弦三音模式下额外带把位信息（Marathon 推进靠它） */
 export type NextScaleExerciseInfo = {
@@ -67,8 +89,7 @@ export type NextScaleExerciseInfo = {
  * 3. 页面里 `setThreeNps*` 三个 setter 不再对外 —— 只有本 hook 内部的装载函数会写。
  */
 
-export interface UseScaleExerciseOptions {
-  /** 指板调弦（buildThreeNpsPositions 按它算每根弦的空弦音高） */
+export interface UseScaleExerciseOptions {  /** 指板调弦（buildThreeNpsPositions 按它算每根弦的空弦音高） */
   tuning: number[]
   fretCount: number
   t: ReturnType<typeof createTranslator>
@@ -78,15 +99,51 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
   const { tuning, fretCount, t } = options
 
   // 音阶状态
-  const [scaleKey, setScaleKey] = useState("C")
-  const [isScaleKeyRandom, setIsScaleKeyRandom] = useState(false)
-  const [selectedScaleCategory, setSelectedScaleCategory] = useState<keyof typeof SCALE_MODES>("pentatonic")
-  const [selectedScale, setSelectedScale] = useState(SCALE_MODES.pentatonic[0])
-  const [selectedScales, setSelectedScales] = useState<typeof SCALE_MODES.basic>([SCALE_MODES.pentatonic[0]])
-  const [scaleDirection, setScaleDirection] = useState<"up" | "down" | "up_down" | "random">("up")
-  const [scaleRootMovement, setScaleRootMovement] = useState<"static" | "random" | "upSemiTone" | "downSemiTone" | "circleOfFifths" | "circleOfFourths">("static")
+  // 音阶状态
+  /**
+   * 初值来自 store 的 `scalePractice`（审计 B6）。
+   *
+   * 以前这几项是纯本地 useState + 硬编码初值 ⇒ 刷新丢配置，而 store 里的
+   * `scalePractice` 切片永远没人读写（“死字段 + 装饰品设置”）。
+   * 现在：初值从持久化切片来，改动经下方 effect 写回。
+   */
+  const persistedScale = useRef(useAppStore.getState().scalePractice).current
+  const initialScales = useMemo(() => {
+    const names = new Set(persistedScale.selectedScales)
+    const picked = Object.values(SCALE_MODES).flat().filter((s) => names.has(s.name))
+    return picked.length > 0 ? picked : [SCALE_MODES.pentatonic[0]]
+  }, [persistedScale])
+  const [scaleKey, setScaleKey] = useState(
+    NOTES.includes(persistedScale.scaleKey) ? persistedScale.scaleKey : 'C'
+  )
+  const [isScaleKeyRandom, setIsScaleKeyRandom] = useState(persistedScale.isScaleKeyRandom)
+  const [selectedScaleCategory, setSelectedScaleCategory] = useState<keyof typeof SCALE_MODES>(
+    (persistedScale.selectedScaleCategory in SCALE_MODES
+      ? persistedScale.selectedScaleCategory
+      : 'pentatonic') as keyof typeof SCALE_MODES
+  )
+  const [selectedScale, setSelectedScale] = useState(initialScales[0])
+  const [selectedScales, setSelectedScales] = useState<typeof SCALE_MODES.basic>(initialScales)
+  const [scaleDirection, setScaleDirection] = useState<"up" | "down" | "up_down" | "random">(
+    persistedScale.scaleDirection
+  )
+  const [scaleRootMovement, setScaleRootMovement] = useState<"static" | "random" | "upSemiTone" | "downSemiTone" | "circleOfFifths" | "circleOfFourths">(
+    persistedScale.scaleRootMovement
+  )
   const [showScaleFretboard, setShowScaleFretboard] = useState(false)
-  const [scalePracticeSequence, setScalePracticeSequence] = useState<string>("1to1")
+  const [scalePracticeSequence, setScalePracticeSequence] = useState<string>(
+    persistedScale.scalePracticeSequence
+  )
+  /**
+   * 多音阶池的抽取方式。
+   * - `random`（默认）：每条等概率随机 —— 防机械记忆，但同一音阶可能连着出两条。
+   * - `sequential`：按用户选择顺序轮换 —— Solo「同时选多条音阶连续串联」的语义。
+   */
+  const [scalePickerMode, setScalePickerMode] = useState<'random' | 'sequential'>(
+    persistedScale.scalePickerMode
+  )
+  /** 上一题用的音阶名：`sequential` 模式据此推进到下一条 */
+  const lastScaleNameRef = useRef<string | null>(null)
   const [scaleExerciseSequence, setScaleExerciseSequence] = useState<string[]>([])
   const [scaleExerciseCurrentStep, setScaleExerciseCurrentStep] = useState(0)
   const [showScaleStructure, setShowScaleStructure] = useState(false)
@@ -120,6 +177,39 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
     scaleExerciseCurrentStepRef.current = scaleExerciseCurrentStep
     selectedScaleRef.current = selectedScale
   }, [scaleKey, scaleExerciseSequence, scaleExerciseCurrentStep, selectedScale])
+
+  /**
+   * 把「用户可调的音阶练习配置」写回 store（`scalePractice` 切片）。
+   *
+   * 写回用 `getState()` 而不是订阅 store：这里只需要动作，不需要让 hook 跟着 store 重渲染
+   * （否则会和本地 state 形成双向同步环）。练习池存**名字**，与 store 的类型一致。
+   */
+  useEffect(() => {
+    const current = useAppStore.getState().scalePractice
+    const next = {
+      scaleKey,
+      isScaleKeyRandom,
+      selectedScaleCategory,
+      selectedScales: selectedScales.map((s) => s.name),
+      scaleDirection,
+      scaleRootMovement,
+      scalePracticeSequence,
+      scalePickerMode,
+    }
+    // 值没变就不写：否则每次挂载都会产生一次 store 更新 + localStorage 写入，
+    // 还会让订阅 `scalePractice` 的页面白重渲染一次。
+    const unchanged =
+      current.scaleKey === next.scaleKey
+      && current.isScaleKeyRandom === next.isScaleKeyRandom
+      && current.selectedScaleCategory === next.selectedScaleCategory
+      && current.scaleDirection === next.scaleDirection
+      && current.scaleRootMovement === next.scaleRootMovement
+      && current.scalePracticeSequence === next.scalePracticeSequence
+      && current.scalePickerMode === next.scalePickerMode
+      && current.selectedScales.join(',') === next.selectedScales.join(',')
+    if (unchanged) return
+    useAppStore.getState().setScalePracticeSettings(next)
+  }, [scaleKey, isScaleKeyRandom, selectedScaleCategory, selectedScales, scaleDirection, scaleRootMovement, scalePracticeSequence, scalePickerMode])
 
   // ==================== 一弦三音（3NPS）====================
   // 练习序列选「一弦3音」时启用。算法来自 guitarrun.com 的 3NPS Marathon，
@@ -225,7 +315,8 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
         ? NOTES[Math.floor(Math.random() * NOTES.length)]
         : getNextKeyByMovement(key, scaleRootMovement)
       const pool = threeNpsEligibleScales
-      const nextScale = pool[Math.floor(Math.random() * pool.length)] ?? scale
+      const nextScale = pickFromScalePool(pool, scalePickerMode, lastScaleNameRef.current) ?? scale
+      lastScaleNameRef.current = nextScale.name
       const nextPositions = buildThreeNpsFor(nextKey, nextScale)
       const firstPos = nextPositions[0]
       return {
@@ -248,14 +339,19 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
     const nextKey = isScaleKeyRandom
       ? NOTES[Math.floor(Math.random() * NOTES.length)]
       : getNextKeyByMovement(key, scaleRootMovement)
-    const nextScale = selectedScales[Math.floor(Math.random() * selectedScales.length)] ?? scale
+    // `scale` 形参只声明了 name/notes/intervals，但它的实际对象来自音阶池（带 formula）：
+    // 断言回池元素类型，避免 `??` 把联合类型带进 generateScaleSequence
+    const nextScale = (
+      pickFromScalePool(selectedScales, scalePickerMode, lastScaleNameRef.current) ?? scale
+    ) as (typeof selectedScales)[number]
+    lastScaleNameRef.current = nextScale.name
     return {
       key: nextKey,
       scaleName: nextScale.name,
       sequence: generateScaleSequence(nextScale, scalePracticeSequence, scaleDirection),
       settingsKey: makeScaleSettingsKey(key),
     }
-  }, [isThreeNpsActive, buildThreeNpsFor, threeNpsEligibleScales, isScaleKeyRandom, scaleRootMovement, selectedScales, scalePracticeSequence, scaleDirection, makeScaleSettingsKey])
+  }, [isThreeNpsActive, buildThreeNpsFor, threeNpsEligibleScales, isScaleKeyRandom, scaleRootMovement, selectedScales, scalePickerMode, scalePracticeSequence, scaleDirection, makeScaleSettingsKey])
 
   // 生成音阶练习序列 - 参考 F:\新建文件夹\吉他指板视觉化练习工具.html
   const generateScaleExercise = useCallback(() => {
@@ -278,7 +374,10 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
       }
     }
 
-    const randomScale = selectedScales[Math.floor(Math.random() * selectedScales.length)]
+    const randomScale =
+      pickFromScalePool(selectedScales, scalePickerMode, lastScaleNameRef.current) ?? selectedScales[0]
+    if (!randomScale) return
+    lastScaleNameRef.current = randomScale.name
     setSelectedScale(randomScale)
     // 退出 3NPS（或 3NPS 不可用）时清掉把位快照，避免指板继续按旧把位高亮
     setThreeNpsPositions([])
@@ -292,7 +391,7 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
     setNextScaleExerciseInfo(computeNextScaleExerciseInfo(currentKey, randomScale, 0))
 
     // 不在此处记录练习统计 —— 仅在用户答对时记录（见 handleMIDINoteInput）
-  }, [selectedScales, scalePracticeSequence, scaleDirection, isScaleKeyRandom, scaleKey, isThreeNpsActive, threeNpsEligibleScales, buildThreeNpsFor, applyThreeNpsPosition, computeNextScaleExerciseInfo])
+  }, [selectedScales, scalePickerMode, scalePracticeSequence, scaleDirection, isScaleKeyRandom, scaleKey, isThreeNpsActive, threeNpsEligibleScales, buildThreeNpsFor, applyThreeNpsPosition, computeNextScaleExerciseInfo])
 
   // 下一音阶练习
   const nextScaleExercise = useCallback(() => {
@@ -305,6 +404,8 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
       setScaleKey(nextScaleExerciseInfo.key)
       const scale = selectedScales.find(s => s.name === nextScaleExerciseInfo.scaleName) || selectedScales[0]
       setSelectedScale(scale)
+      // sequential 模式靠这个 ref 推进：走预览路径时也要记下「本题用了哪条音阶」
+      lastScaleNameRef.current = scale.name
 
       if (isThreeNpsActive) {
         // 跑完 P7 时 threeNps 是 null ⇒ 换调换音阶、把位回到 0；否则就是「下一个把位」
@@ -448,6 +549,7 @@ export function useScaleExercise(options: UseScaleExerciseOptions) {
     scaleRootMovement, setScaleRootMovement,
     showScaleFretboard, setShowScaleFretboard,
     scalePracticeSequence, setScalePracticeSequence,
+    scalePickerMode, setScalePickerMode,
     scaleExerciseSequence, setScaleExerciseSequence,
     scaleExerciseCurrentStep, setScaleExerciseCurrentStep,
     showScaleStructure, setShowScaleStructure,

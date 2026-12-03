@@ -67,6 +67,7 @@ const LOCAL_PRACTICE_MODE_GROUPS = PRACTICE_MODE_GROUPS
 import { resolveInstrumentConfig } from "@/lib/practice-suggestions"
 import { recordPositionResult, getPositionWeight, loadPositionStats } from "@/lib/position-stats"
 import { getTabFretboardFlag, type TabFretboardFlag } from "@/lib/tab-fretboard-toggle"
+import { shouldConfirmTabSwitch } from "@/lib/tab-switch-guard"
 import {
   enumerateTargetPositions,
   buildTour,
@@ -83,6 +84,16 @@ import {
   Dialog,
   DialogContent,
 } from "@/components/ui/dialog"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn, isTauriEnv } from "@/lib/utils"
 import { ShortcutsHelpDialog } from "@/components/shortcuts-help-dialog"
@@ -110,7 +121,7 @@ import { ChordExerciseQuestion } from "@/components/chord-exercise-question"
 import { IntervalQuestion } from "@/components/interval-question"
 import { SongInfoDialog } from "@/components/song-info-dialog"
 import { LevelInfoDialog } from "@/components/level-info-dialog"
-import { PracticeSummaryDialog } from "@/components/practice-summary-dialog"
+import { PracticeSummaryDialog, type PracticeSummaryData } from "@/components/practice-summary-dialog"
 import { LevelSelectorDialog } from "@/components/level-selector-dialog"
 import { SongSelectorDialog } from "@/components/song-selector-dialog"
 import { FocusMode } from "@/components/focus-mode"
@@ -146,6 +157,13 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { createTranslator } from '@/lib/i18n'
+import {
+  playChordVoicing,
+  playRootNote,
+  playScaleContext,
+  setPracticePlaybackVolume,
+} from '@/lib/practice-playback'
+import { setOutputDevice } from '@/lib/audio-output'
 
 const FRET_MARKERS = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24]
 
@@ -180,6 +198,10 @@ export default function FretMasterPage() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const settingsOpen = useAppStore((s) => s.settingsOpen)
   const focusMode = useAppStore((s) => s.focusMode)
+  /** 练习回放开关（audio slice，默认关） */
+  const practicePlaybackEnabled = useAppStore((s) => s.audio.practicePlayback)
+  const practicePlaybackVolume = useAppStore((s) => s.audio.practicePlaybackVolume)
+  const practicePlaybackOutputId = useAppStore((s) => s.audio.practicePlaybackOutputId)
   const audioSettings = useAudioSettings()
   const practiceSettings = usePracticeSettings()
   const metronomeSettings = useMetronomeSettings()
@@ -187,9 +209,17 @@ export default function FretMasterPage() {
   const storeIsPlaying = useIsPlaying()
   const user = useUser()
   const chordSymbols = useChordSymbols()
+  // 设置导出要用的整块配置（B5 剩余）：导出的是「持久化切片」本身
+  const intervalPracticeSettings = useAppStore((s) => s.intervalPractice)
+  const chordProgressionSettings = useAppStore((s) => s.chordProgression)
+  const scalePracticeSettings = useAppStore((s) => s.scalePractice)
 
-  // 根据所选乐器派生指板配置（弦数/调弦/品数）
-  const instrumentConfig = resolveInstrumentConfig(user.instrument)
+  // 根据所选乐器派生指板配置（弦数/调弦/品数）；最低空弦可被用户自定义调弦覆盖
+  // （Drop D 等非标准调弦必须走这里，否则检测下限与分析窗都按预设算错）
+  const instrumentConfig = resolveInstrumentConfig(
+    user.instrument,
+    user.stringMidiOverrides?.[user.instrument]
+  )
   const STRING_COUNT = instrumentConfig.stringCount
 
   const language = user.language
@@ -371,8 +401,10 @@ export default function FretMasterPage() {
     loadPositionStats(user.instrument).catch(e => logger.error('加载位置统计失败', e))
   }, [user.instrument])
   
-  // 找音练习建议
-  const [showPracticeSuggestions, setShowPracticeSuggestions] = useState(false)
+  // 找音练习建议：走 store（`user.showPracticeSuggestion`）—— 以前是本地 state，
+  // 用户打开后刷新就丢（审计 B6）。
+  const showPracticeSuggestions = user.showPracticeSuggestion
+  const setShowPracticeSuggestions = store.setShowPracticeSuggestion
   const [currentPracticeSuggestion, setCurrentPracticeSuggestion] = useState<string>("")
 
   // ==================== 单音全指板（找音练习子模式）====================
@@ -460,6 +492,33 @@ export default function FretMasterPage() {
     singleNoteShowLines,
   ])
 
+  /**
+   * 单音全指板「一轮」归零（进度 / 连线 / 跳过 / 小结）。
+   * 这些 state 活在页面本地，`resetPractice` 拿不到 setter ⇒ 以回调注入（审计 B2）。
+   */
+  const resetSingleNoteRound = useCallback(() => {
+    setSingleNoteHits(0)
+    setSingleNoteFound([])
+    setSingleNoteSkipped([])
+    setSingleNoteLastHit(null)
+    setSingleNoteSummary(null)
+  }, [])
+
+  /**
+   * 单音全指板「配置」归零（恢复默认）—— 供「恢复所有设置」使用（审计 B3）。
+   * 配置本身存在 `fretmaster.single-note.v1`，这里的 setter 会触发上面那个持久化 effect
+   * 把默认值写回去，等于清理了存储。
+   */
+  const resetSingleNoteConfig = useCallback(() => {
+    setSingleNoteEnabled(false)
+    setSingleNoteNote('E')
+    setSingleNoteRandomNote(true)
+    setSingleNoteCycle(false)
+    setSingleNotePrompt('exact')
+    setSingleNoteQuota('all')
+    setSingleNoteShowLines(true)
+  }, [])
+
   // ==================== 统计模块状态 ====================
   // 练习统计：状态、记录与「从服务器加载 / 落库」全在 usePracticeStats（同名解构，正文用法不变）
   const {
@@ -527,7 +586,9 @@ export default function FretMasterPage() {
   const octaveShiftMode = practiceSettings.octaveShiftMode
   const weaknessWeightedEnabled = practiceSettings.weaknessWeightedEnabled
   const setWeaknessWeightedEnabled = store.setWeaknessWeightedEnabled
-  const [pitchFindingTime, setPitchFindingTime] = useState(5) // 找音练习时长（分钟）
+  // 找音练习时长（分钟）：存 store（以前是本地 state，刷新回 5 分钟，审计 B6）
+  const pitchFindingTime = practiceSettings.pitchFindingTime
+  const setPitchFindingTime = store.setPitchFindingTime
 
   // 音程练习：state/ref 与出题回调均由 useIntervalExercise 提供（同名解构，正文用法不变）
   const {
@@ -677,6 +738,7 @@ export default function FretMasterPage() {
     scaleRootMovement, setScaleRootMovement,
     showScaleFretboard, setShowScaleFretboard,
     scalePracticeSequence, setScalePracticeSequence,
+    scalePickerMode, setScalePickerMode,
     scaleExerciseSequence, setScaleExerciseSequence,
     scaleExerciseCurrentStep, setScaleExerciseCurrentStep,
     showScaleStructure, setShowScaleStructure,
@@ -710,6 +772,11 @@ export default function FretMasterPage() {
   const handleJamTogglePart = useCallback((part: JamPart) => {
     setJamParts((prev) => ({ ...prev, [part]: !prev[part] }))
   }, [])
+  /** 单独试听的声部（null = 不 solo）：只听一个声部，用来核对自己在练的那条线 */
+  const [jamSoloPart, setJamSoloPart] = useState<JamPart | null>(null)
+  const handleJamToggleSoloPart = useCallback((part: JamPart) => {
+    setJamSoloPart((prev) => (prev === part ? null : part))
+  }, [])
   const jamTrack = useMemo(() => (jamTrackId ? getJamTrack(jamTrackId) : null), [jamTrackId])
   const jamChords = useMemo(
     () => (activeTab === 'jam' && jamTrack ? buildJamChords(jamTrack, jamKey) : []),
@@ -733,12 +800,14 @@ export default function FretMasterPage() {
     loop: jamLoop,
     volume: jamVolume,
     parts: jamParts,
+    soloPart: jamSoloPart,
     onEnded: () => setJamPlaying(false),
   })
 
   const handleJamSelect = useCallback((track: JamTrack) => {
     // 换曲先归零传输位置，再套用曲目自带的调 / 速度
     jamStop()
+    setJamSoloPart(null)
     setJamTrackId(track.id)
     setJamKey(track.key)
     setJamBpm(track.bpm)
@@ -747,6 +816,8 @@ export default function FretMasterPage() {
 
   const handleJamBack = useCallback(() => {
     setJamPlaying(false)
+    // 换曲/离开时清掉 solo：否则下一首会「只有一个声部」而用户不知道原因
+    setJamSoloPart(null)
     jamStop()
     setJamTrackId(null)
   }, [jamStop])
@@ -760,6 +831,7 @@ export default function FretMasterPage() {
 
   const handleJamStop = useCallback(() => {
     setJamPlaying(false)
+    setJamSoloPart(null)
     jamStop()
   }, [jamStop])
 
@@ -862,7 +934,7 @@ export default function FretMasterPage() {
     triggerWrongFeedback,
   } = useFeedbackSound()
   const [showPracticeSummary, setShowPracticeSummary] = useState(false)
-  const [practiceSummaryData, setPracticeSummaryData] = useState<{correct: number, total: number, duration: number}>({correct: 0, total: 0, duration: 0})
+  const [practiceSummaryData, setPracticeSummaryData] = useState<PracticeSummaryData>({correct: 0, total: 0, duration: 0})
 
   /**
    * 关闭成绩单：全屏里做完练习时**顺带退出全屏**。
@@ -950,6 +1022,8 @@ export default function FretMasterPage() {
   const selectedAudioDevice = audioSettings.selectedAudioDevice
   const setDetectedPitch = store.setDetectedPitch
   const setDetectedCents = store.setDetectedCents
+  const setInputLevel = store.setInputLevel
+  const setPitchDiagnostics = store.setPitchDiagnostics
   const inputGain = audioSettings.inputGain
   const setInputGain = store.setInputGain
 
@@ -1009,6 +1083,12 @@ export default function FretMasterPage() {
   const generateNewTargetRef = useRef<(() => void) | null>(null)
   const nextChordRef = useRef<(() => void) | null>(null)
   const practiceCardRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * Solo 3.0 的 Focus 自动暂停：失焦 / 输入设备断开时「暂停」（可恢复），而不是直接停掉整轮。
+   * 实现由 usePracticeSession 提供，但那个 hook 的调用点在本文件更靠后，
+   * 所以先建 ref、渲染末尾再赋值（同 processPracticeMatchRef 的做法）。
+   */
+  const requestPauseForFocusRef = useRef<() => void>(() => {})
   
   
   // 状态refs - 用于音高检测回调中获取最新状态
@@ -1139,6 +1219,46 @@ export default function FretMasterPage() {
       }
     }
   }, [activeTab, isPlaying, showIntervalFretboard, intervalAutoAdvance, intervalFretboardDuration, currentIntervalExercise, setIntervalTimeLeft])
+
+  // ---------------- 练习回放（借鉴 Solo 3.0 Audio Playback）----------------
+  // 题目一变就播一次语境音：音程播根音、和弦播 voicing、音阶播根音+五度。
+  // 默认关闭：外放的声音会被麦克风拾到，开了却不戴耳机就是「自己给自己判对」。
+  useEffect(() => {
+    if (activeTab !== 'interval' || !isPlaying || !practicePlaybackEnabled) return
+    if (currentIntervalExercise && !currentIntervalExercise.answered) {
+      playRootNote(currentIntervalExercise.rootNote)
+    }
+  }, [activeTab, currentIntervalExercise, isPlaying, practicePlaybackEnabled])
+
+  useEffect(() => {
+    if (activeTab !== 'chord_exercise' || !isPlaying || !practicePlaybackEnabled) return
+    if (chordExerciseTargetChord && !chordExerciseIsAnswered) {
+      playChordVoicing(chordExerciseTargetChord.root, chordExerciseTargetChord.type)
+    }
+  }, [activeTab, chordExerciseTargetChord, chordExerciseIsAnswered, isPlaying, practicePlaybackEnabled])
+
+  useEffect(() => {
+    if (activeTab !== 'scale' || !isPlaying || !practicePlaybackEnabled) return
+    playScaleContext(scaleKey)
+  }, [activeTab, scaleKey, selectedScale, isPlaying, practicePlaybackEnabled])
+
+  // 和弦进行（'chord' tab）：换和弦就播一次 voicing。
+  // 此前这一页完全没有和声语境音（只有鼓+贝斯伴奏），恰恰是最需要「听和弦」的模式（审计 C2）。
+  useEffect(() => {
+    if (activeTab !== 'chord' || !isPlaying || !practicePlaybackEnabled) return
+    const current = transposedChords[currentChordIndex]
+    if (current) playChordVoicing(current.root, current.type)
+  }, [activeTab, transposedChords, currentChordIndex, isPlaying, practicePlaybackEnabled])
+
+  // 回放音量 / 输出设备：设置一变就应用。输出链未创建时这两个 setter 只记住值，
+  // 等第一次回放创建 AudioContext 时再落地（见 lib/practice-playback.ts 的 ensureOutput）。
+  useEffect(() => {
+    setPracticePlaybackVolume(practicePlaybackVolume)
+  }, [practicePlaybackVolume])
+
+  useEffect(() => {
+    void setOutputDevice(practicePlaybackOutputId || null)
+  }, [practicePlaybackOutputId])
 
   // 指板倒计时归零 → 自动进入下一题（副作用独立于 updater；只认从 >0 落到 0 的边沿，
   // 因为 intervalTimeLeft 初值为 0，若只看 ===0 会在启动瞬间误触发一次生成）
@@ -1361,9 +1481,14 @@ export default function FretMasterPage() {
     setUseAudioWorklet,
     midiDevices,
     noiseCalibrating,
+    gainCalibrating,
+    calibrateGain,
     noiseCalibrationCountdown,
     noiseCalibrationProgress,
     calibrateNoiseFloor,
+    setupChecking,
+    setupCheckOutcome,
+    runSetupCheck,
     clearNoiseFloor,
     stopAudioInput,
     cooldownRef,
@@ -1393,17 +1518,36 @@ export default function FretMasterPage() {
     setAudioError,
     setDetectedPitch,
     setDetectedCents,
+    setInputLevel,
+    setPitchDiagnostics,
+    setInputGain,
     midiEnabled,
     setMidiEnabled,
     selectedMidiDevice,
     handleMIDINoteInputRef,
     isPlaying,
+    // 输入设备断开 ⇒ 暂停练习（horizon: Solo 3.0 的 Focus 自动暂停）。
+    // 🚨 用「暂停」而不是 `setIsPlaying(false)`：停止会结束整轮，用户插回设备只能重开一局。
+    onInputDeviceLost: () => requestPauseForFocusRef.current(),
     tunerActive,
     stopTuner,
     tunerDisposeChain: tuner.disposeTunerChain,
   })
   // 壳的落值：必须在 `useAudioInput` 声明之后（上面两处调用都靠它）。
   stopAudioInputRef.current = stopAudioInput
+
+  // 打开回放的那一刻自动跑一次串音自检：验证「外放会不会被麦克风拾到」。
+  // ⚠️ 实际声源是 `runSetupCheck` 自己播的 3 个测试音（不是回放音），所以边沿条件必须是
+  //     「练习中」把回放打开；先开回放、再开始练习的用法不会触发（审计 C4）。
+  // 只在「关 → 开」的边沿触发，且要求正在练习（开始练习才会开麦），避免在设置里被动弹提示。
+  // 判定完全复用 runSetupCheck（bleeding 会如实提示戴耳机），这里只负责挑时机。
+  const prevPlaybackEnabledRef = useRef(practicePlaybackEnabled)
+  useEffect(() => {
+    const prev = prevPlaybackEnabledRef.current
+    prevPlaybackEnabledRef.current = practicePlaybackEnabled
+    if (prev || !practicePlaybackEnabled || !isPlaying) return
+    void runSetupCheck()
+  }, [practicePlaybackEnabled, isPlaying, runSetupCheck])
   const resetSettingsAction = useAppStore((s) => s.resetSettings)
   // 设置导入 / 导出 / 重置 —— 实现在 hooks/use-settings-io.ts（逐行搬出）。
   // 调用点必须留在收音域之后：resetSettings 要调 clearNoiseFloor（见 hook 头注释）。
@@ -1412,11 +1556,74 @@ export default function FretMasterPage() {
     language, chordScaleDisplay, noteAccidentalDisplay, theme,
     practiceTime, fretCount, metronomeBpm, metronomeBeats, inputGain,
     cooldownEnabled, cooldownDuration, confidenceThreshold, sensitivity, customChords,
+    // 练习回放三字段：导出/导入必须成对（护栏 __tests__/hooks-deps-safety.test.ts 会查对称性）
+    practicePlayback: practicePlaybackEnabled,
+    practicePlaybackVolume,
+    practicePlaybackOutputId,
     setLanguage, setChordScaleDisplay, setNoteAccidentalDisplay, setTheme,
     setPracticeTime, setFretCount, setMetronomeBpm, setMetronomeBeatsPerMeasure,
     setInputGain, setCooldownEnabled, setCooldownDuration,
     setConfidenceThreshold, setSensitivity, setCustomChords,
+    setPracticePlayback: store.setPracticePlayback,
+    setPracticePlaybackVolume: store.setPracticePlaybackVolume,
+    setPracticePlaybackOutputId: store.setPracticePlaybackOutputId,
+    // 其余「用户意图」型设置（审计 B5）：这三组也会导出/导入
+    practiceExtras: {
+      referenceFrequency: practiceSettings.referenceFrequency,
+      pitchFindingTime: practiceSettings.pitchFindingTime,
+      fretZoneEnabled: practiceSettings.fretZoneEnabled,
+      fretZoneStart: practiceSettings.fretZoneStart,
+      fretZoneSize: practiceSettings.fretZoneSize,
+      fretZoneRandom: practiceSettings.fretZoneRandom,
+      octaveShiftEnabled: practiceSettings.octaveShiftEnabled,
+      octaveShiftMode: practiceSettings.octaveShiftMode,
+      weaknessWeightedEnabled: practiceSettings.weaknessWeightedEnabled,
+    },
+    userExtras: {
+      instrument: user.instrument,
+      fretboardStyle: user.fretboardStyle,
+      pianoKeyboardStyle: user.pianoKeyboardStyle,
+      showAccuracy: user.showAccuracy,
+      showTimer: user.showTimer,
+      confirmTabSwitchWhilePlaying: user.confirmTabSwitchWhilePlaying,
+    },
+    accompanimentExtras: {
+      enabled: metronomeSettings.accompanimentEnabled,
+      style: metronomeSettings.accompanimentStyle,
+      volume: metronomeSettings.accompanimentVolume,
+      halfSpeed: metronomeSettings.accompanimentHalfSpeed,
+    },
+    chordSymbols,
+    intervalPractice: intervalPracticeSettings,
+    chordProgression: chordProgressionSettings,
+    focusMode,
+    scalePractice: scalePracticeSettings,
+    setReferenceFrequency: store.setReferenceFrequency,
+    setFretZoneEnabled: store.setFretZoneEnabled,
+    setFretZoneStart: store.setFretZoneStart,
+    setFretZoneSize: store.setFretZoneSize,
+    setFretZoneRandom: store.setFretZoneRandom,
+    setOctaveShiftEnabled: store.setOctaveShiftEnabled,
+    setOctaveShiftMode: store.setOctaveShiftMode,
+    setWeaknessWeightedEnabled: store.setWeaknessWeightedEnabled,
+    setInstrument: store.setInstrument,
+    setFretboardStyle: store.setFretboardStyle,
+    setPianoKeyboardStyle: store.setPianoKeyboardStyle,
+    setShowAccuracy: store.setShowAccuracy,
+    setShowTimer: store.setShowTimer,
+    setConfirmTabSwitchWhilePlaying: store.setConfirmTabSwitchWhilePlaying,
+    setAccompanimentEnabled: store.setAccompanimentEnabled,
+    setAccompanimentStyle: store.setAccompanimentStyle,
+    setAccompanimentVolume: store.setAccompanimentVolume,
+    setAccompanimentHalfSpeed: store.setAccompanimentHalfSpeed,
+    setPitchFindingTime: store.setPitchFindingTime,
+    setChordSymbolSettings: store.setChordSymbolSettings,
+    setIntervalPracticeSettings: store.setIntervalPracticeSettings,
+    setChordProgressionSettings: store.setChordProgressionSettings,
+    setFocusModeSettings: store.setFocusModeSettings,
+    setScalePracticeSettings: store.setScalePracticeSettings,
     resetSettingsAction, clearNoiseFloor,
+    resetSingleNoteConfig,
   })
 
   // 练习模式音高匹配 —— **唯一实现**，三条收音路径共用：
@@ -1932,6 +2139,52 @@ export default function FretMasterPage() {
   // 单音全指板的「空格 = 跳过 / Enter = 重开本轮」接在 hooks/use-global-shortcuts.ts 里
   // （页面不许再开第二个 window keydown，见 __tests__/shortcuts-help-dialog.test.ts 的护栏）。
 
+  /**
+   * 答错后重播一次语境音。
+   *
+   * 题目变化时才播（见上面回放的三个 effect）救不了「听不出、卡住、答错」这种情况 ——
+   * 那恰恰是最需要再听一遍的时刻。所以错误反馈时补播一次。
+   *
+   * 只覆盖音程与和弦：音阶是连续跑序列，中途插一段语境音会把节奏打断。
+   * 1.2s 节流：连错同一题时不要糊成一片。
+   */
+  const lastWrongReplayAtRef = useRef(0)
+  /** 上一次重播对应的「题目指纹」：同一题的重复触发（点击 + 100ms 后的 MIDI 判定）只播一次。 */
+  const lastWrongReplayKeyRef = useRef<string>('')
+  const replayContextOnWrong = useCallback(() => {
+    if (!practicePlaybackEnabled) return
+    const now = Date.now()
+    // 同一题（指纹相同）在 1.2s 内只播一次；换题则允许立刻播。
+    const key = activeTab === 'interval'
+      ? `interval:${currentIntervalExercise?.rootNote ?? ''}:${currentIntervalExercise?.currentIntervalDisplay ?? ''}`
+      : activeTab === 'chord_exercise'
+        ? `ce:${chordExerciseTargetChord?.root ?? ''}:${chordExerciseTargetChord?.type ?? ''}`
+        : activeTab === 'chord'
+          ? `chord:${currentChordIndex}`
+          : ''
+    if (key && key === lastWrongReplayKeyRef.current && now - lastWrongReplayAtRef.current < 1200) return
+    lastWrongReplayKeyRef.current = key
+    lastWrongReplayAtRef.current = now
+    if (activeTab === 'interval' && currentIntervalExercise) {
+      playRootNote(currentIntervalExercise.rootNote)
+    } else if (activeTab === 'chord_exercise' && chordExerciseTargetChord) {
+      // 🚨 chordExerciseTargetChord 属于 **chord_exercise** tab（渲染于和弦练习卡片），
+      //    不是 'chord'（和弦进行用的是 customChords/nextChordIndexInLoop）——
+      //    此前写成 'chord' 让这个分支永远不可达（审计 M2）。
+      playChordVoicing(chordExerciseTargetChord.root, chordExerciseTargetChord.type)
+    } else if (activeTab === 'chord') {
+      // 和弦进行：答错时重播当前和弦的 voicing（此前完全没有和声音语境，审计 C2）
+      const current = transposedChords[currentChordIndex]
+      if (current) playChordVoicing(current.root, current.type)
+    }
+  }, [practicePlaybackEnabled, activeTab, currentIntervalExercise, chordExerciseTargetChord, transposedChords, currentChordIndex])
+
+  /** 错误反馈 + 重播。包一层而不是在 hook 内改，是因为「重播」属于页面级的回放策略 */
+  const triggerWrongFeedbackWithReplay = useCallback((note: string) => {
+    triggerWrongFeedback(note)
+    replayContextOnWrong()
+  }, [triggerWrongFeedback, replayContextOnWrong])
+
   // 音频答题路径：五模式判定 + 计分/连击/推进 + 冷却。判定口径见 lib/answer-judge.ts 与
   // lib/pitch-match.ts；实现在 hooks/use-practice-match.ts（逐行搬出，deps 照实写全）。
   const { processPracticeMatch, handleMIDINoteInput, handleFretClick } = usePracticeMatch({
@@ -1941,6 +2194,9 @@ export default function FretMasterPage() {
     },
     audio: {
       isCoolingDownRef, cooldownRef, noteConfirmStateRef,
+      // 冷却时长/开关取自设置（关闭 ⇒ 0ms）。三个收音路径共用同一份 ref，
+      // 冷却也必须只有一处判定 —— 见 hooks/use-practice-match.ts::startCooldown。
+      cooldownEnabled, cooldownDuration,
     },
     practice: {
       targetNoteRef, targetNote, generateNewTargetRef, generateNewTarget,
@@ -1949,6 +2205,8 @@ export default function FretMasterPage() {
       // 单音全指板：整轮只找一个音，用户要连续弹多个位置 ⇒ 不要 800ms 冷却
       // （冷却期收音链路整帧丢弃，第二下拨弦的起音信号会丢，表现为「第二个音很久才响应」）。
       hitCooldownMs: singleNoteEnabled ? 0 : undefined,
+      // 单音全指板的逐位置统计由 advanceSingleNote 按真实落点写 ⇒ 判定层不要再记一次
+      singleNoteMode: singleNoteEnabled,
     },
     interval: {
       currentIntervalExerciseRef, currentIntervalExercise, setCurrentIntervalExercise, setIntervalPracticeStep,
@@ -1970,7 +2228,7 @@ export default function FretMasterPage() {
       lastChordNoteRef, chordExerciseOrder,
     },
     actions: {
-      recordPositionStat, setScore, triggerCorrectFeedback, triggerWrongFeedback,
+      recordPositionStat, setScore, triggerCorrectFeedback, triggerWrongFeedback: triggerWrongFeedbackWithReplay,
       playFeedbackSound, setHighlightedFrets, clearFretClickTimers,
       fretClickTimersRef, fretZoneEnabled, fretZoneStart, fretZoneSize,
       fretCount,
@@ -2094,9 +2352,25 @@ export default function FretMasterPage() {
     setScaleExerciseSequence, setScaleExerciseCurrentStep, setNextScaleExerciseInfo,
     setCurrentChordIndex, setChordDegreeCurrentStep, setNextChordInfo,
     setNextChordExerciseInfo, setChordExerciseTargetChord, setChordExerciseSequence,
-    setChordExerciseCurrentStep, setShowFretboard, setShowIntervalFretboard,
+    setChordExerciseCurrentStep, setChordExerciseIsAnswered,
+    setShowFretboard, setShowIntervalFretboard,
     setShowChordFretboard, setShowChordExerciseFretboard, setShowScaleFretboard,
+    resetSingleNoteRound,
   })
+
+  // Solo 3.0 Focus：失焦 / 设备断开 → 暂停（可恢复）。只在「正在练且未暂停」时触发，
+  // 避免把已经暂停的会话又恢复回来（toggle 的语义）。
+  requestPauseForFocusRef.current = () => {
+    if (isPlayingRef.current && !isPracticePaused) togglePausePractice()
+  }
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) requestPauseForFocusRef.current()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
 
   /**
    * 按 tab 设置「指板显隐」开关。
@@ -2112,13 +2386,31 @@ export default function FretMasterPage() {
     SET_TAB_FRETBOARD[flag](value)
   }, [SET_TAB_FRETBOARD])
 
-  // 处理标签切换 - 使用 useRef 避免依赖 isPlaying 变化
-  const handleTabChange = useCallback((tabId: string) => {
+  // 练习中切页面的确认（防误触）：pendingTabSwitch 非空时弹 AlertDialog
+  const [pendingTabSwitch, setPendingTabSwitch] = useState<string | null>(null)
+  const confirmTabSwitchWhilePlaying = user.confirmTabSwitchWhilePlaying !== false
+
+  /** 真正执行页面切换（原 handleTabChange 的全部逻辑） */
+  const performTabChange = useCallback((tabId: string) => {
     if (isPlayingRef.current) {
       resetPractice()
     }
     setActiveTab(tabId)
   }, [resetPractice, setActiveTab])
+
+  // 处理标签切换 - 练习中先确认（会清零本轮分数），判据见 lib/tab-switch-guard
+  const handleTabChange = useCallback((tabId: string) => {
+    if (shouldConfirmTabSwitch({
+      isPlaying: isPlayingRef.current,
+      confirmEnabled: confirmTabSwitchWhilePlaying,
+      fromTab: useAppStore.getState().activeTab,
+      toTab: tabId,
+    })) {
+      setPendingTabSwitch(tabId)
+      return
+    }
+    performTabChange(tabId)
+  }, [confirmTabSwitchWhilePlaying, performTabChange])
 
   // 键盘事件由全局 window 监听器统一处理（见下方 useEffect），避免 Card 聚焦时与全局处理器重复触发
 
@@ -2378,6 +2670,11 @@ export default function FretMasterPage() {
           noiseCalibrationCountdown={noiseCalibrationCountdown}
           noiseCalibrationProgress={noiseCalibrationProgress}
           onCalibrateNoiseFloor={calibrateNoiseFloor}
+          gainCalibrating={gainCalibrating}
+          onCalibrateGain={calibrateGain}
+          setupChecking={setupChecking}
+          setupCheckOutcome={setupCheckOutcome}
+          onRunSetupCheck={runSetupCheck}
           enumerateAudioDevices={enumerateAudioDevices}
           stopAudioInput={stopAudioInput}
           handlePracticeTimeChange={handlePracticeTimeChange}
@@ -2468,6 +2765,8 @@ export default function FretMasterPage() {
                     volume={jamVolume}
                     parts={jamParts}
                     onTogglePart={handleJamTogglePart}
+                    soloPart={jamSoloPart}
+                    onToggleSoloPart={handleJamToggleSoloPart}
                     onVolumeChange={setAccompanimentVolume}
                     onTogglePlay={handleJamTogglePlay}
                     onStop={handleJamStop}
@@ -2812,6 +3111,8 @@ export default function FretMasterPage() {
                       onScalePracticeSequenceChange={setScalePracticeSequence}
                       selectedScales={selectedScales}
                       onSelectedScalesChange={setSelectedScales}
+                      scalePickerMode={scalePickerMode}
+                      onScalePickerModeChange={setScalePickerMode}
                       threeNpsActive={isThreeNpsActive}
                       threeNpsPositions={threeNpsPositionOptions}
                       threeNpsSelectedIndex={threeNpsPositionIndex}
@@ -3387,6 +3688,31 @@ export default function FretMasterPage() {
             <CustomSongEditor language={language as 'zh-CN' | 'en'} onClose={() => setShowCustomSongEditor(false)} />
           </DialogContent>
         </Dialog>
+
+        {/* 练习中切页面确认（防误触）：切换会结束本轮练习并把分数清零 */}
+        <AlertDialog
+          open={pendingTabSwitch !== null}
+          onOpenChange={(open) => { if (!open) setPendingTabSwitch(null) }}
+        >
+          <AlertDialogContent data-testid="tab-switch-confirm">
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t('tab_switch_confirm_title')}</AlertDialogTitle>
+              <AlertDialogDescription>{t('tab_switch_confirm_desc')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('tab_switch_confirm_cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  const tabId = pendingTabSwitch
+                  setPendingTabSwitch(null)
+                  if (tabId) performTabChange(tabId)
+                }}
+              >
+                {t('tab_switch_confirm_ok')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {focusMode?.enabled && (
           <FocusMode

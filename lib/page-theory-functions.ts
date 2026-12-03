@@ -24,6 +24,8 @@ export function getChordDisplayName(
     minor7flat5Symbol?: 'm7b5' | 'ø7' | 'half-dim'
     dominant7flat9Symbol?: '7b9' | '7♭9' | '7-9'
     useUnicode?: boolean
+    /** 大七和弦写法：'maj7'（默认）或 'delta'（Δ7）。中文模式不生效。 */
+    majorSeventhSymbol?: 'maj7' | 'delta'
   }
 ): string {
   // 类型书写可能有大小写 / 变音记号差异（歌曲数据里的 'Maj7#11' vs 注册表的 'maj7#11'），
@@ -33,6 +35,19 @@ export function getChordDisplayName(
   const baseName = table[displayKey] || chordType
   // 中文模式不应用细粒度覆盖（保持中文术语）
   if (displayMode === 'chinese') return baseName
+  // 大七和弦：用户选 Δ 记法时统一改写（CΔ7 / CΔ7♯5 ...）。
+  // 只碰大七族 —— mMaj7 属小调分支，写成 Δ 会与小七混淆。
+  if (chordSymbolOptions?.majorSeventhSymbol === 'delta') {
+    const deltaMap: Record<string, string> = {
+      'Maj7': 'Δ7',
+      'maj7#5': 'Δ7♯5',
+      'maj7#11': 'Δ7♯11',
+      'maj7b6': 'Δ7♭6',
+      'maj7#9': 'Δ7♯9',
+    }
+    const delta = deltaMap[displayKey]
+    if (delta) return delta
+  }
   // 仅对英文/爵士记谱应用覆盖
   // 半减七（m7b5 / m9b5）优先处理（否则会被小调分支覆盖）
   if ((chordType === 'm7b5' || chordType === 'm9b5') && chordSymbolOptions?.minor7flat5Symbol) {
@@ -1056,6 +1071,10 @@ export function generateChordSequence(
   // 应用演奏顺序
   if (order === "desc") {
     sequence = sequence.reverse()
+  } else if (order === "up_down") {
+    // 上行到顶再折返（不重复最高音）：1 3 5 7 → 1 3 5 7 5 3。
+    // 对应 Solo 3.0 Changes 训练器的 "Up & Down" 排列。
+    sequence = [...sequence, ...sequence.slice(0, -1).reverse()]
   } else if (order === "random") {
     for (let i = sequence.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))

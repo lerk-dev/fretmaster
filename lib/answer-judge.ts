@@ -97,22 +97,17 @@ export function noteNameToPitchClass(note: string): number {
  * @param findRootFirst 先找根音：根音未弹出前只认根音（仅 interval 模式用）
  * @param rootSemitone  根音半音（0..11）；其余模式的「根音」即题目根音
  * @param semitoneOf    标签 → 相对根音的半音数；返回 `undefined` 表示该标签解析不了
- * @param strictOrder   **只认序列里第一个未完成的候选**（点击 / MIDI 路径用）
+ * @param strictOrder   **只认序列里第一个未完成的候选**（可选；默认三路径都传 false）
  *
- * ### 为什么要有 `strictOrder` 这个开关
+ * ### `strictOrder` 的现状（2026-12-03 起）
  *
- * 两条路径的输入性质不同，「多候选」的含义也不同：
+ * 产品决定「音程允许乱序」：在 display `"b3 1"`（回弹根音）里先弹 `1` 也算对，
+ * 三条路径（音频 / MIDI / 点击）统一传 `false`。
  *
- * - **点击 / MIDI**：输入是一个**确定的音名**，没有歧义 ⇒ 必须只认「当前该弹的那一个」。
- *   抽取前 `handleMIDINoteInput` 遍历全部未完成候选并 `break` 命中第一个匹配上的，
- *   于是在 display `"b3 1"`（回弹根音）里，step 0 弹根音也会被判对 —— 而点击路径的
- *   `resolveExpectedIntervalDegree` 判它是错的 ⇒ **点了显示红色、练习却前进了一步**。
- * - **音频**：输入是频率，同一个音名可能有 ±30 音分的偏差，需要先算出全部候选的
- *   音分差再挑最准的那个（`findBestIntervalMatch`）⇒ 必须给它**全部**候选。
- *   这里不存在「抢跑」问题：它挑的是音分差最小的，抢跑的音本来就不会最接近。
- *
- * 两者共用同一套 `candidates`，只有 `activeIndexes` 的宽严不同 —— 差异被显式化，
- * 而不是像抽取前那样散在两份实现里各自为政。
+ * 历史说明：`strictOrder: true` 曾用于点击 / MIDI，理由是「输入是确定的音名」；
+ * 音频侧必须拿全部候选才能按音分差择近。若将来恢复严格顺序，**三条路径必须同时改**
+ * （只改一条 ⇒ 同一动作两种结论：点它判红、麦克风判绿）。
+ * `false` 时无所谓「抢跑」—— 抢跑的音本身就是合法候选。
  */
 export function buildExpectationFromLabels(input: {
   labels: readonly string[]
@@ -154,7 +149,7 @@ export function buildExpectationFromLabels(input: {
  * 判定：弹的半音是否命中当前这一步。
  *
  * 只与 `activeIndexes` 里的候选比对 —— 宽严由 builder 的 `strictOrder` 决定
- * （点击 / MIDI 路径严格，音频路径宽）。见 `buildExpectationFromLabels` 的注释。
+ * （当前三条路径统一为 `false`，即允许乱序；见 `buildExpectationFromLabels` 的注释）。
  */
 export function judgeExpectation(
   expectation: AnswerExpectation,

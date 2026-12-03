@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import { getAudioContextClass } from '@/lib/utils'
+import { applySelectedOutputDevice } from '@/lib/audio-output'
 import { logger } from '@/lib/logger'
 import { publishMetronomeBeat } from '@/lib/metronome-clock'
 import {
@@ -337,6 +338,8 @@ export function useMetronomeScheduler({
         if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
           const AudioCtx = getAudioContextClass()
           audioCtxRef.current = new AudioCtx()
+          // 接上全局输出设备选择：节拍器/伴奏是**持续**出声的，从扬声器出来会一直串进麦克风
+          void applySelectedOutputDevice(audioCtxRef.current)
         }
         const ctx = audioCtxRef.current
         if (ctx.state === 'suspended') ctx.resume().catch(() => {})
